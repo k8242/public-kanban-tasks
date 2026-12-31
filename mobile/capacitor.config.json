@@ -1,5 +1,10 @@
 {
   "appId": "io.github.k8242.kanban",
   "appName": "Kanban",
-  "webDir": "www"
+  "webDir": "www",
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_kanban"
+    }
+  }
 }

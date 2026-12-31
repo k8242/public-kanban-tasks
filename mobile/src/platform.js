@@ -86,7 +86,8 @@
       }
     },
 
-    openSettings() {} // Set by settings.js
+    openSettings() {}, // Set by settings.js
+    updateReminders() {} // Set by reminders.js
   };
   window.KanbanPlatform = platform;
 

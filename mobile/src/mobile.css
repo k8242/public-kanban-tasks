@@ -10,16 +10,17 @@ body {
     var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
 }
 
-#storage-modal {
+#storage-modal,
+#summary-modal {
   z-index: 200;
 }
 
-.storage-dialog {
+.app-dialog {
   min-height: 0;
   resize: none;
 }
 
-.storage-dialog::after {
+.app-dialog::after {
   display: none;
 }
 
@@ -62,21 +63,38 @@ body {
   margin-top: 12px;
 }
 
-#storage-message {
+.app-dialog-message {
   min-height: 1.4em;
   margin-top: 10px;
   color: var(--text-secondary);
 }
 
-#storage-message.is-error {
+.app-dialog-message.is-error {
   color: var(--priority-urgent);
 }
 
-.storage-dialog [hidden] {
+.summary-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 48px;
+}
+
+.summary-row .form-input {
+  width: auto;
+}
+
+.app-dialog-note {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.app-dialog [hidden] {
   display: none;
 }
 
-.storage-dialog .form-input {
+.app-dialog .form-input {
   width: 100%;
 }
 
@@ -113,6 +131,10 @@ body {
     padding: 9px 10px;
   }
 
+  #btn-summary {
+    order: -1; /* Right after the sync status */
+  }
+
   #server-sync-indicator .sync-text {
     max-width: 120px;
     overflow: hidden;
@@ -121,6 +143,6 @@ body {
   }
 }
 
-#storage-save {
+.app-dialog button[type="submit"] {
   margin-left: auto;
 }
