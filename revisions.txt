@@ -4,6 +4,7 @@ KANBAN PYTHON EDITION — REVISION HISTORY
 
 TABLE OF CONTENTS (Most Recent First)
 --------------------------------------------------------------------------------
+17. [Batch 6.1] fix: keep offline edits and merge changes from multiple devices
 16. [Batch 5.6] docs: add Kanban board screenshot to README.md
 15. [Batch 5.5] chore: revert LICENSE copyright holder to original (828cdea)
 14. [Batch 5.4] docs: replace personal identifiers in documentation and comments with placeholders (7a40aea)
@@ -25,6 +26,29 @@ TABLE OF CONTENTS (Most Recent First)
 ================================================================================
 DETAILED REVISION LOG (Most Recent First)
 ================================================================================
+
+--------------------------------------------------------------------------------
+17. [Batch 6.1] fix: keep offline edits and merge changes from multiple devices
+--------------------------------------------------------------------------------
+Date:   2026-12-31
+Agent:  Claude Code
+Model:  Claude Opus 5.6
+Branch: claude/project-thread-ug9zea
+Files:
+  - serve.py
+  - js/sync-merge.js, js/models.js, index.html
+  - test_sync.js, test_kanban.py
+  - README.md
+  - revisions.txt
+
+Summary:
+  Edits made while the server was unreachable were never sent, and the next reload
+  replaced them with the server's copy. Saves also overwrote other devices' changes.
+  - `serve.py` returns a content `revision` with each board and answers 409 with the
+    current board when a save is based on an outdated one. An emptied trash is saved.
+  - `js/sync-merge.js` merges two edited copies against the last synced one.
+  - `js/models.js` stores unsent edits with a sync record per database and retries.
+  - "Reset" no longer clears the server's default database while another is open.
 
 --------------------------------------------------------------------------------
 16. [Batch 5.6] docs: add Kanban board screenshot to README.md

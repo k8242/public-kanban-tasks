@@ -11,7 +11,7 @@ A cross-platform Kanban application supporting **Mobile (Phones), iPad/Tablets, 
 - **GTD Lists View**: Smart keyboard entry (`^dates`, `!priorities`, `#tags`), multi-task batch editing, cross-database copy/move, and 24-color tag palette.
 - **Tabular List View**: Comprehensive data table of all tasks, states, priorities, assignees, and dates with sorting, search filtering, 4-line row clamp, and inline state transitions.
 - **Text-Only View**: Clean, accessible fixed-width monospace outline of all tasks and states, complete with 2-way plain text batch sync and one-click copy/export.
-- **Offline-First Resilience**: Transparently caches to `localStorage` and falls back to local storage if running disconnected, re-syncing when connected.
+- **Offline Edits & Multi-Device Merge**: Every edit is saved on the device first. If the server can't be reached, edits are kept (also across reloads) and sent once it is back. Changes from two devices are merged task by task; if both changed the same field, the newer edit wins.
 
 ---
 
@@ -32,6 +32,8 @@ Open **[http://localhost:8080](http://localhost:8080)** on any phone, tablet, or
 cd /path/to/kanban_py
 python3 test_kanban.py
 ```
+
+If Node.js is installed, this also runs `test_sync.js`, which tests offline edits and multi-device merging against a temporary server. You can run it alone with `node test_sync.js`.
 
 ### Viewing Server Logs Remotely or via SSH
 
