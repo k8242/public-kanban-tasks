@@ -7,6 +7,11 @@
 const STORAGE_KEY = 'universal_kanban_data_v1';
 const API_BASE = '/api/board';
 const DATABASES_API_BASE = '/api/databases';
+const SYNC_INTERVAL_MS = 12000;
+const SAVE_DELAY_MS = 300;
+const FETCH_TIMEOUT_MS = 15000;
+const SAVE_TIMEOUT_MS = 30000;
+const MAX_SYNC_ATTEMPTS = 6;
 
 const TAG_PALETTE = [
   '#3b82f6', // blue
@@ -167,7 +172,8 @@ class KanbanStore {
     this.serverAvailable = null;
     this.lastUpdatedAt = null;
     this.saveTimeout = null;
-    this.isSaving = false;
+    this.syncRecords = {};  // Per database: what the server last had, and whether we have unsent edits
+    this.syncInFlight = {}; // Per database: the sync that is running now
 
     // Load fast from localStorage first
     this.loadFromLocalStorage(this.currentDb);
@@ -181,43 +187,77 @@ class KanbanStore {
     return `kanban_board_${clean}`;
   }
 
-  loadFromLocalStorage(dbName = this.currentDb) {
-    const cleanDb = (dbName || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
-    try {
-      const key = this.getStorageKey(cleanDb);
-      let saved = (typeof localStorage !== 'undefined') ? localStorage.getItem(key) : null;
-      if (!saved && (cleanDb === 'default' || cleanDb === 'board') && typeof localStorage !== 'undefined') {
-        saved = localStorage.getItem(STORAGE_KEY);
-      }
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        this.columns = parsed.columns || DEFAULT_COLUMNS;
-        if (!this.columns.some(c => c.id === 'pending')) {
-          this.columns.push({ id: 'pending', title: 'Pending', color: '#f59e0b', icon: '⏳', showInBoard: false });
-        }
-        if (!this.columns.some(c => c.id === 'archive')) {
-          this.columns.push({ id: 'archive', title: 'Archive', color: '#475569', icon: '📦', showInBoard: false });
-        }
-        if (!this.columns.some(c => c.id === 'abandoned')) {
-          this.columns.push({ id: 'abandoned', title: 'Abandoned', color: '#64748b', icon: '🚫', showInBoard: false });
-        }
-        this.tasks = Array.isArray(parsed.tasks) ? parsed.tasks.map(t => this.normalizeTask(t)) : [];
-        this.tags = parsed.tags || {};
-        this.favoriteTags = parsed.favoriteTags || {};
-        this.trash = Array.isArray(parsed.trash) ? parsed.trash.map(t => this.normalizeTask(t)) : [];
-        this.purgeTrash(30);
-        this.lastUpdatedAt = parsed.updatedAt || new Date().toISOString();
-        return;
-      }
-    } catch (e) {
-      console.warn('LocalStorage error, using defaults', e);
+  readStoredBoard(dbName) {
+    if (typeof localStorage === 'undefined') return null;
+    const cleanDb = this.cleanDbName(dbName);
+    let raw = localStorage.getItem(this.getStorageKey(cleanDb));
+    if (!raw && (cleanDb === 'default' || cleanDb === 'board')) {
+      raw = localStorage.getItem(STORAGE_KEY); // Key used before multi-database support
     }
-    this.columns = [...DEFAULT_COLUMNS];
+    try {
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      console.warn('LocalStorage error, ignoring stored board', e);
+      return null;
+    }
+  }
+
+  cleanDbName(dbName) {
+    return (dbName || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
+  }
+
+  loadFromLocalStorage(dbName = this.currentDb) {
+    const cleanDb = this.cleanDbName(dbName);
+    this.getSyncRecord(cleanDb); // Capture the synced state before anything edits it
+    const stored = this.readStoredBoard(cleanDb);
+    if (stored) {
+      this.applyBoard(this.normalizeBoard(stored));
+      this.lastUpdatedAt = stored.updatedAt || new Date().toISOString();
+      return;
+    }
+    this.columns = JSON.parse(JSON.stringify(DEFAULT_COLUMNS));
     this.tasks = (cleanDb === 'sample') ? INITIAL_TASKS.map(t => this.normalizeTask(t)) : [];
     this.tags = {};
     this.favoriteTags = {};
     this.trash = [];
     this.lastUpdatedAt = new Date().toISOString();
+  }
+
+  /** Return a complete board from stored or server data, filling in anything missing. */
+  normalizeBoard(data) {
+    const isMap = value => value && typeof value === 'object' && !Array.isArray(value);
+    const columns = Array.isArray(data.columns) && data.columns.length > 0 ? [...data.columns] : [...DEFAULT_COLUMNS];
+    ['pending', 'archive', 'abandoned'].forEach(id => {
+      if (!columns.some(c => c.id === id)) columns.push(DEFAULT_COLUMNS.find(c => c.id === id));
+    });
+    const trash = this.withoutExpiredTrash((Array.isArray(data.trash) ? data.trash : []).map(t => this.normalizeTask(t)));
+    const trashIds = new Set(trash.map(t => t.id));
+    return {
+      columns: JSON.parse(JSON.stringify(columns)),
+      // A task in the trash must not come back as an active task
+      tasks: (Array.isArray(data.tasks) ? data.tasks : []).filter(t => !trashIds.has(t.id)).map(t => this.normalizeTask(t)),
+      tags: isMap(data.tags) ? { ...data.tags } : {},
+      favoriteTags: isMap(data.favoriteTags) ? { ...data.favoriteTags } : {},
+      trash
+    };
+  }
+
+  applyBoard(board) {
+    this.columns = board.columns;
+    this.tasks = board.tasks;
+    this.tags = board.tags;
+    this.favoriteTags = board.favoriteTags;
+    this.trash = board.trash;
+  }
+
+  getBoard() {
+    return {
+      columns: this.columns,
+      tasks: this.tasks,
+      tags: this.tags,
+      favoriteTags: this.favoriteTags,
+      trash: this.trash
+    };
   }
 
   normalizeTask(task) {
@@ -252,24 +292,16 @@ class KanbanStore {
   }
 
   saveToLocalStorage() {
+    this.storeBoard(this.currentDb, this.getBoard(), this.lastUpdatedAt);
+  }
+
+  storeBoard(dbName, board, updatedAt) {
+    if (typeof localStorage === 'undefined') return;
+    const cleanDb = this.cleanDbName(dbName);
     try {
-      if (typeof localStorage === 'undefined') return;
-      const cleanDb = (this.currentDb || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
-      const key = this.getStorageKey(cleanDb);
-      const data = {
-        version: 1,
-        database: cleanDb,
-        columns: this.columns,
-        tasks: this.tasks,
-        tags: this.tags,
-        favoriteTags: this.favoriteTags,
-        trash: this.trash,
-        updatedAt: this.lastUpdatedAt
-      };
-      localStorage.setItem(key, JSON.stringify(data));
-      if (cleanDb === 'default' || cleanDb === 'board') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      }
+      localStorage.setItem(this.getStorageKey(cleanDb), JSON.stringify({ version: 1, database: cleanDb, ...board, updatedAt }));
+      // The old key held a duplicate of this board. Free the space for the sync record.
+      if (cleanDb === 'default') localStorage.removeItem(STORAGE_KEY);
     } catch (e) {
       console.error('LocalStorage save error', e);
     }
@@ -291,281 +323,288 @@ class KanbanStore {
     return base;
   }
 
+  // ---------------------------------------------------------------------------
+  // Server sync
+  //
+  // Each database has a sync record: the server `revision` this device last saw, the
+  // board at that revision (`base`), and whether there are edits the server does not
+  // have (`dirty`). The record is stored with the board, so unsent edits survive a
+  // reload and are merged with the server's copy once it can be reached.
+  // ---------------------------------------------------------------------------
+
+  getSyncRecordKey(dbName) {
+    return `kanban_sync_${this.cleanDbName(dbName)}`;
+  }
+
+  getSyncRecord(dbName = this.currentDb) {
+    const cleanDb = this.cleanDbName(dbName);
+    if (this.syncRecords[cleanDb]) return this.syncRecords[cleanDb];
+
+    let saved = null;
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(this.getSyncRecordKey(cleanDb)) : null;
+      saved = raw ? JSON.parse(raw) : null;
+    } catch (e) {}
+
+    const record = { revision: null, updatedAt: null, base: null, dirty: false, edits: 0 };
+    const stored = this.readStoredBoard(cleanDb);
+    if (saved) {
+      record.revision = saved.revision || null;
+      record.updatedAt = saved.updatedAt || null;
+      record.dirty = Boolean(saved.dirty);
+      // While there are no unsent edits, the stored board is the base
+      record.base = record.dirty ? (saved.base || null) : stored;
+    } else if (stored) {
+      // Saved by a version without sync records, which could strand offline edits
+      record.unknownSince = stored.updatedAt || null;
+    }
+    this.syncRecords[cleanDb] = record;
+    return record;
+  }
+
+  saveSyncRecord(dbName) {
+    if (typeof localStorage === 'undefined') return;
+    const { revision, updatedAt, dirty, base } = this.getSyncRecord(dbName);
+    const key = this.getSyncRecordKey(dbName);
+    try {
+      localStorage.setItem(key, JSON.stringify({ revision, updatedAt, dirty, base: dirty ? base : null }));
+    } catch (e) {
+      console.warn('Not enough local storage for the full sync record', e);
+      try {
+        // Without a revision and base, the next sync keeps everything from both sides
+        localStorage.setItem(key, JSON.stringify({ revision: null, updatedAt: null, dirty, base: null }));
+      } catch (e2) {
+        console.error('LocalStorage save error', e2);
+      }
+    }
+  }
+
+  /** Record an edit. Call before storing the edited board. */
+  markDirty(dbName = this.currentDb) {
+    const record = this.getSyncRecord(dbName);
+    record.edits += 1;
+    if (!record.dirty) {
+      record.dirty = true;
+      this.saveSyncRecord(dbName);
+    }
+  }
+
+  isCurrentDb(dbName) {
+    return this.cleanDbName(dbName) === this.cleanDbName(this.currentDb);
+  }
+
+  readBoard(dbName) {
+    return this.isCurrentDb(dbName) ? this.getBoard() : this.normalizeBoard(this.readStoredBoard(dbName) || {});
+  }
+
+  writeBoard(dbName, board, updatedAt) {
+    if (this.isCurrentDb(dbName)) {
+      this.applyBoard(board);
+      this.lastUpdatedAt = updatedAt;
+      this.saveToLocalStorage();
+      this.notify();
+    } else {
+      this.storeBoard(dbName, board, updatedAt);
+    }
+  }
+
   async initServerSync() {
-    console.log('[Kanban Datastore] Initializing server datastore sync...');
-    await this.fetchFromServer();
-    await this.listDatabases();
+    await this.syncAll();
     this.notify();
 
-    // Periodically poll server every 12 seconds to detect changes from other devices
-    if (typeof window !== 'undefined') {
-      setInterval(() => {
-        if (this.serverAvailable) {
-          this.pollServerUpdates();
-        }
-      }, 12000);
-
-      window.addEventListener('focus', () => {
-        if (this.serverAvailable) {
-          this.pollServerUpdates();
-        }
-      });
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      // Pick up changes from other devices, and retry unsent edits after losing the server
+      const sync = () => this.syncAll();
+      setInterval(sync, SYNC_INTERVAL_MS);
+      window.addEventListener('focus', sync);
+      window.addEventListener('online', sync);
     }
+  }
+
+  /** Sync the open database, plus any other database with unsent edits. */
+  async syncAll() {
+    const wasOnline = this.serverAvailable;
+    if (!(await this.syncDatabase(this.currentDb))) return false;
+    if (!wasOnline) await this.listDatabases();
+    for (const db of [...this.databases]) {
+      if (!this.isCurrentDb(db) && this.getSyncRecord(db).dirty) await this.syncDatabase(db);
+    }
+    return true;
   }
 
   async fetchFromServer() {
-    const endpoint = this.getApiEndpoint();
     this.setSyncStatus('connecting', 'Connecting to Server...');
-
-    // Use AbortController to guarantee fetch never hangs if server is offline
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 15000) : null;
-
-    try {
-      console.log('[Kanban Datastore] Fetching from endpoint:', endpoint);
-      const res = await fetch(endpoint, {
-        headers: { 'Accept': 'application/json' },
-        cache: 'no-cache',
-        signal: controller ? controller.signal : undefined
-      });
-
-      if (timeoutId) clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        throw new Error(`Server returned HTTP ${res.status} (${res.statusText})`);
-      }
-
-      const data = await res.json();
-      if (data && Array.isArray(data.tasks)) {
-        const resDb = (data.database || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
-        const expectedDb = (this.currentDb || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
-        const normalizeDb = d => (d === 'board' ? 'default' : d);
-        if (normalizeDb(resDb) !== normalizeDb(expectedDb)) {
-          console.warn(`[Kanban Datastore] Ignoring mismatched server payload for [${resDb}], expected [${expectedDb}]`);
-          return false;
-        }
-        this.columns = data.columns || this.columns;
-        if (!this.columns.some(c => c.id === 'pending')) {
-          this.columns.push({ id: 'pending', title: 'Pending', color: '#f59e0b', icon: '⏳', showInBoard: false });
-        }
-        if (!this.columns.some(c => c.id === 'archive')) {
-          this.columns.push({ id: 'archive', title: 'Archive', color: '#475569', icon: '📦', showInBoard: false });
-        }
-        if (!this.columns.some(c => c.id === 'abandoned')) {
-          this.columns.push({ id: 'abandoned', title: 'Abandoned', color: '#64748b', icon: '🚫', showInBoard: false });
-        }
-        this.trash = Array.isArray(data.trash) ? data.trash.map(t => this.normalizeTask(t)) : [];
-        this.purgeTrash(30);
-
-        // Protect deleted tasks in trash from resurrecting
-        const trashIds = new Set(this.trash.map(t => t.id));
-        this.tasks = data.tasks
-          .filter(t => !trashIds.has(t.id))
-          .map(t => this.normalizeTask(t));
-        this.tags = (data.tags && typeof data.tags === 'object') ? data.tags : {};
-        this.favoriteTags = (data.favoriteTags && typeof data.favoriteTags === 'object') ? data.favoriteTags : {};
-        this.lastUpdatedAt = data.updatedAt || new Date().toISOString();
-        this.serverAvailable = true;
-        this.saveToLocalStorage();
-        this.setSyncStatus('synced', 'Server Datastore Synced 🟢');
-        this.notify();
-        console.log(`[Kanban Datastore] Successfully loaded ${data.tasks.length} tasks from server for [${this.currentDb}].`);
-        return true;
-      } else {
-        throw new Error('Invalid JSON datastore format received from server');
-      }
-    } catch (err) {
-      if (timeoutId) clearTimeout(timeoutId);
-      const isTimeout = err.name === 'AbortError';
-      const reason = isTimeout ? 'Connection timed out' : err.message;
-      console.warn(`[Kanban Datastore] Server unavailable (${reason}). Operating in Local Storage Mode.`);
-
-      this.serverAvailable = false;
-      this.setSyncStatus('local', 'Local Storage Mode 🟡');
-    }
-    return false;
-  }
-
-  async pollServerUpdates() {
-    // Prevent polling if a local save is currently scheduled or in-flight
-    if (this.isSaving || this.saveTimeout !== null) {
-      return;
-    }
-    const endpoint = this.getApiEndpoint();
-    try {
-      const res = await fetch(endpoint, { cache: 'no-cache' });
-      if (!res.ok) return;
-      const data = await res.json();
-
-      // Guard again against concurrent local save while fetching
-      if (this.isSaving || this.saveTimeout !== null) {
-        return;
-      }
-
-      const resDb = (data.database || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
-      const expectedDb = (this.currentDb || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
-      const normalizeDb = d => (d === 'board' ? 'default' : d);
-      if (normalizeDb(resDb) !== normalizeDb(expectedDb)) {
-        return;
-      }
-
-      if (data.updatedAt && data.updatedAt !== this.lastUpdatedAt) {
-        if (Array.isArray(data.tasks)) {
-          this.columns = data.columns || this.columns;
-        if (!this.columns.some(c => c.id === 'pending')) {
-          this.columns.push({ id: 'pending', title: 'Pending', color: '#f59e0b', icon: '⏳', showInBoard: false });
-        }
-        if (!this.columns.some(c => c.id === 'archive')) {
-          this.columns.push({ id: 'archive', title: 'Archive', color: '#475569', icon: '📦', showInBoard: false });
-        }
-        if (!this.columns.some(c => c.id === 'abandoned')) {
-          this.columns.push({ id: 'abandoned', title: 'Abandoned', color: '#64748b', icon: '🚫', showInBoard: false });
-        }
-          this.trash = Array.isArray(data.trash) ? data.trash.map(t => this.normalizeTask(t)) : [];
-          this.purgeTrash(30);
-
-          // Protect deleted tasks in trash from resurrecting
-          const trashIds = new Set(this.trash.map(t => t.id));
-          this.tasks = data.tasks
-            .filter(t => !trashIds.has(t.id))
-            .map(t => this.normalizeTask(t));
-
-          this.tags = (data.tags && typeof data.tags === 'object') ? data.tags : {};
-          this.favoriteTags = (data.favoriteTags && typeof data.favoriteTags === 'object') ? data.favoriteTags : {};
-          this.lastUpdatedAt = data.updatedAt;
-          this.saveToLocalStorage();
-          this.setSyncStatus('synced', 'Synced with Server 🟢');
-          this.notify();
-          console.log('[Kanban Datastore] Pulled remote update from server.');
-        }
-      }
-    } catch (e) {
-      // Silent poll fail
-    }
-  }
-
-  save(immediate = false) {
-    this.lastUpdatedAt = new Date().toISOString();
-    // Instant local save
-    this.saveToLocalStorage();
-    this.notify();
-
-    // Server-hosted sync
-    if (this.serverAvailable !== false) {
-      if (immediate) {
-        if (typeof clearTimeout !== 'undefined' && this.saveTimeout !== null) {
-          clearTimeout(this.saveTimeout);
-          this.saveTimeout = null;
-        }
-        this.pushToServer();
-      } else {
-        this.scheduleServerSave();
-      }
-    }
+    return this.syncDatabase(this.currentDb);
   }
 
   scheduleServerSave() {
     this.setSyncStatus('saving', 'Saving to Server... 🔄');
-    if (this.saveTimeout !== null) {
-      clearTimeout(this.saveTimeout);
+    if (this.saveTimeout !== null) clearTimeout(this.saveTimeout);
+    const targetDb = this.currentDb;
+    this.saveTimeout = setTimeout(() => {
       this.saveTimeout = null;
-    }
-    const targetDb = this.currentDb || 'default';
-    const snapshot = {
-      database: targetDb,
-      columns: JSON.parse(JSON.stringify(this.columns)),
-      tasks: JSON.parse(JSON.stringify(this.tasks)),
-      tags: JSON.parse(JSON.stringify(this.tags)),
-      favoriteTags: JSON.parse(JSON.stringify(this.favoriteTags)),
-      trash: JSON.parse(JSON.stringify(this.trash))
-    };
-    this.saveTimeout = setTimeout(async () => {
-      this.saveTimeout = null;
-      await this.pushToServer(targetDb, snapshot);
-    }, 300);
+      this.syncDatabase(targetDb);
+    }, SAVE_DELAY_MS);
   }
 
-  async pushToServer(dbToSave = this.currentDb, snapshotData = null) {
+  /** Send any pending edits to a database that is about to be closed. */
+  flushCurrentDatabase() {
     if (this.saveTimeout !== null) {
       clearTimeout(this.saveTimeout);
       this.saveTimeout = null;
     }
-    this.isSaving = true;
+    this.saveToLocalStorage();
+    if (this.getSyncRecord().dirty && this.serverAvailable !== false) this.syncDatabase(this.currentDb);
+  }
 
-    const targetDb = (dbToSave || this.currentDb || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
-    const endpoint = this.getApiEndpoint('/api/board', false) + `?db=${encodeURIComponent(targetDb)}`;
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 30000) : null;
+  /**
+   * Exchange changes with the server. Resolves to true once both have the same board.
+   * Only one sync runs per database; a call made during one makes it run again.
+   */
+  syncDatabase(dbName = this.currentDb) {
+    const cleanDb = this.cleanDbName(dbName);
+    const running = this.syncInFlight[cleanDb];
+    if (running) {
+      running.again = true;
+      return running.promise;
+    }
+    const state = { again: false };
+    this.syncInFlight[cleanDb] = state;
+    state.promise = (async () => {
+      try {
+        let synced;
+        do {
+          state.again = false;
+          synced = await this.runSync(cleanDb);
+        } while (synced && state.again);
+        return synced;
+      } finally {
+        delete this.syncInFlight[cleanDb];
+      }
+    })();
+    return state.promise;
+  }
 
+  async runSync(dbName) {
+    if (typeof fetch === 'undefined') return false;
+    const record = this.getSyncRecord(dbName);
+    const wasDeleted = () => this.syncRecords[dbName] !== record;
     try {
-      let payload;
-      if (snapshotData) {
-        payload = {
-          database: targetDb,
-          columns: snapshotData.columns || this.columns,
-          tasks: snapshotData.tasks || [],
-          tags: snapshotData.tags || {},
-          favoriteTags: snapshotData.favoriteTags || {},
-          trash: snapshotData.trash || []
-        };
-      } else if (targetDb === (this.currentDb || 'default')) {
-        payload = {
-          database: targetDb,
-          columns: JSON.parse(JSON.stringify(this.columns)),
-          tasks: JSON.parse(JSON.stringify(this.tasks)),
-          tags: JSON.parse(JSON.stringify(this.tags)),
-          favoriteTags: JSON.parse(JSON.stringify(this.favoriteTags)),
-          trash: JSON.parse(JSON.stringify(this.trash))
-        };
-      } else {
-        const storageKey = this.getStorageKey(targetDb);
-        let stored = (typeof localStorage !== 'undefined') ? localStorage.getItem(storageKey) : null;
-        if (!stored && (targetDb === 'default' || targetDb === 'board') && typeof localStorage !== 'undefined') {
-          stored = localStorage.getItem(STORAGE_KEY);
+      for (let attempt = 0; attempt < MAX_SYNC_ATTEMPTS; attempt++) {
+        if (!record.dirty || !record.revision) {
+          const { data } = await this.requestBoard(dbName);
+          if (wasDeleted()) return false;
+          const unchanged = data.revision ? data.revision === record.revision : data.updatedAt === record.updatedAt;
+          if (!unchanged) this.integrateRemote(dbName, data);
+          if (!record.dirty) return this.finishSync(dbName);
         }
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          payload = {
-            database: targetDb,
-            columns: parsed.columns || this.columns,
-            tasks: parsed.tasks || [],
-            tags: parsed.tags || {},
-            favoriteTags: parsed.favoriteTags || {},
-            trash: parsed.trash || []
-          };
-        } else {
-          console.warn(`[Kanban Datastore] Skipping pushToServer for mismatched DB [${targetDb}] with no local data`);
-          this.isSaving = false;
-          if (timeoutId) clearTimeout(timeoutId);
-          return;
+
+        const edits = record.edits;
+        const sent = JSON.stringify(this.readBoard(dbName));
+        const payload = { ...JSON.parse(sent), database: dbName };
+        if (record.revision) payload.baseRevision = record.revision;
+        const { conflict, data } = await this.requestBoard(dbName, payload);
+        if (wasDeleted()) return false;
+        if (conflict) {
+          this.integrateRemote(dbName, data.board);
+          continue;
         }
+        record.revision = data.revision || null;
+        record.updatedAt = data.updatedAt || null;
+        record.base = JSON.parse(sent);
+        record.dirty = record.edits !== edits; // Edited again while the save was in flight
+        this.saveSyncRecord(dbName);
+        if (!record.dirty) return this.finishSync(dbName);
       }
-
-      const res = await fetch(endpoint, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload),
-        signal: controller ? controller.signal : undefined
-      });
-
-      if (timeoutId) clearTimeout(timeoutId);
-
-      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
-      const result = await res.json();
-      if (result.updatedAt) {
-        this.lastUpdatedAt = result.updatedAt;
-      }
-      this.isSaving = false;
-      this.serverAvailable = true;
-      this.setSyncStatus('synced', 'Saved to Server 🟢');
-    } catch (e) {
-      if (timeoutId) clearTimeout(timeoutId);
-      this.isSaving = false;
-      console.warn('[Kanban Datastore] Server save failed, saved to local storage:', e.message);
+      throw new Error('Board kept changing during sync');
+    } catch (err) {
+      const reason = err.name === 'AbortError' ? 'Connection timed out' : err.message;
+      console.warn(`[Kanban Datastore] Sync failed for [${dbName}] (${reason}). Changes stay on this device until the next try.`);
       this.serverAvailable = false;
-      this.setSyncStatus('local', 'Local Storage Mode 🟡');
+      if (this.isCurrentDb(dbName)) {
+        if (err.isServerError) this.setSyncStatus('error', 'Server Sync Error ⚠️');
+        else this.setSyncStatus('local', 'Offline, saved on this device 🟡');
+      }
+      return false;
+    }
+  }
+
+  finishSync(dbName) {
+    this.serverAvailable = true;
+    if (this.isCurrentDb(dbName)) this.setSyncStatus('synced', 'Synced with Server 🟢');
+    return true;
+  }
+
+  /** Fetch a board, or save one when `payload` is given. */
+  async requestBoard(dbName, payload = null) {
+    const endpoint = `${this.getApiEndpoint(API_BASE, false)}?db=${encodeURIComponent(dbName)}`;
+    const options = payload
+      ? { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+      : { headers: { 'Accept': 'application/json' }, cache: 'no-cache' };
+    // Guarantee the request never hangs if the server is unreachable
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), payload ? SAVE_TIMEOUT_MS : FETCH_TIMEOUT_MS) : null;
+    if (controller) options.signal = controller.signal;
+    try {
+      const res = await fetch(endpoint, options);
+      const conflict = Boolean(payload) && res.status === 409;
+      if (!res.ok && !conflict) {
+        const error = new Error(`Server returned HTTP ${res.status}`);
+        error.isServerError = true;
+        throw error;
+      }
+      const data = await res.json();
+      const board = conflict ? data.board : data;
+      if (!payload || conflict) {
+        const sameDb = board && this.cleanDbName(board.database).replace(/^board$/, 'default') === dbName.replace(/^board$/, 'default');
+        if (!board || !Array.isArray(board.tasks) || !sameDb) throw new Error('Invalid board received from server');
+      }
+      return { conflict, data };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  /** Bring a newer server board into this device's copy, merging any unsent edits. */
+  integrateRemote(dbName, remote) {
+    const record = this.getSyncRecord(dbName);
+    if (record.unknownSince && Date.parse(record.unknownSince) > Date.parse(remote.updatedAt)) {
+      record.dirty = true;
+    }
+    delete record.unknownSince;
+
+    const remoteBoard = this.normalizeBoard(remote);
+    const base = JSON.parse(JSON.stringify(remoteBoard));
+    const next = record.dirty
+      ? KanbanSync.mergeBoards(record.base && this.normalizeBoard(record.base), this.normalizeBoard(this.readBoard(dbName)), remoteBoard)
+      : remoteBoard;
+
+    // Store the board first: if the app closes in between, merging again is harmless
+    this.writeBoard(dbName, next, remote.updatedAt || new Date().toISOString());
+    record.base = base;
+    record.revision = remote.revision || null;
+    record.updatedAt = remote.updatedAt || null;
+    this.saveSyncRecord(dbName);
+  }
+
+  save(immediate = false) {
+    this.lastUpdatedAt = new Date().toISOString();
+    this.markDirty();
+    this.saveToLocalStorage();
+    this.notify();
+
+    if (this.serverAvailable === false) {
+      // The periodic sync sends this once the server is back
+      this.setSyncStatus('local', 'Offline, saved on this device 🟡');
+    } else if (immediate) {
+      if (this.saveTimeout !== null) {
+        clearTimeout(this.saveTimeout);
+        this.saveTimeout = null;
+      }
+      this.setSyncStatus('saving', 'Saving to Server... 🔄');
+      this.syncDatabase(this.currentDb);
+    } else {
+      this.scheduleServerSave();
     }
   }
 
@@ -585,7 +624,7 @@ class KanbanStore {
       case 'synced': return 'Server Datastore Synced 🟢';
       case 'saving': return 'Saving to Server... 🔄';
       case 'connecting': return 'Connecting to Server...';
-      case 'local': return 'Local Storage Mode 🟡';
+      case 'local': return 'Offline, saved on this device 🟡';
       case 'error': return 'Server Sync Error ⚠️';
       default: return '';
     }
@@ -595,14 +634,6 @@ class KanbanStore {
     this.columns = JSON.parse(JSON.stringify(DEFAULT_COLUMNS));
     this.tasks = JSON.parse(JSON.stringify(INITIAL_TASKS)).map(t => this.normalizeTask(t));
     this.save();
-
-    if (this.serverAvailable && window.location.protocol.startsWith('http')) {
-      try {
-        await fetch('/api/reset', { method: 'POST' });
-      } catch (e) {
-        // ignore
-      }
-    }
   }
 
   subscribe(listener) {
@@ -868,13 +899,14 @@ class KanbanStore {
 
   purgeTrash(maxAgeDays = 30) {
     if (!this.trash || !this.trash.length) return 0;
-    const cutoff = Date.now() - (maxAgeDays * 24 * 60 * 60 * 1000);
     const initialLen = this.trash.length;
-    this.trash = this.trash.filter(t => {
-      if (!t.deletedAt) return true;
-      return new Date(t.deletedAt).getTime() > cutoff;
-    });
+    this.trash = this.withoutExpiredTrash(this.trash, maxAgeDays);
     return initialLen - this.trash.length;
+  }
+
+  withoutExpiredTrash(trash, maxAgeDays = 30) {
+    const cutoff = Date.now() - (maxAgeDays * 24 * 60 * 60 * 1000);
+    return trash.filter(t => !t.deletedAt || new Date(t.deletedAt).getTime() > cutoff);
   }
 
   getTagColor(tag) {
@@ -1004,28 +1036,14 @@ class KanbanStore {
     const cleanName = dbName.toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
     if (this.currentDb === cleanName && !forceReload) return;
 
-    // 1. Flush any pending saves for current database BEFORE switching pointers
-    if (this.saveTimeout !== null) {
-      clearTimeout(this.saveTimeout);
-      this.saveTimeout = null;
-    }
-
-    const prevDb = this.currentDb || 'default';
-    // Only push previous DB if not skipping push and prevDb is an existing valid database
-    if (!skipPush && prevDb !== cleanName && this.databases.includes(prevDb)) {
-      this.saveToLocalStorage();
-      const prevSnapshot = {
-        database: prevDb,
-        columns: JSON.parse(JSON.stringify(this.columns)),
-        tasks: JSON.parse(JSON.stringify(this.tasks)),
-        tags: JSON.parse(JSON.stringify(this.tags)),
-        favoriteTags: JSON.parse(JSON.stringify(this.favoriteTags)),
-        trash: JSON.parse(JSON.stringify(this.trash))
-      };
-
-      if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-        this.pushToServer(prevDb, prevSnapshot).catch(e => console.warn(e));
+    // 1. Save the database being closed, unless it was just deleted
+    if (skipPush) {
+      if (this.saveTimeout !== null) {
+        clearTimeout(this.saveTimeout);
+        this.saveTimeout = null;
       }
+    } else if (this.databases.includes(this.currentDb)) {
+      this.flushCurrentDatabase();
     }
 
     // 2. Switch currentDb pointer
@@ -1041,9 +1059,11 @@ class KanbanStore {
     this.notify();
 
     // 4. Pull database data from server if online
-    if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
+    if (this.serverAvailable !== false) {
       await this.fetchFromServer();
       this.notify();
+    } else {
+      this.setSyncStatus('local', 'Offline, saved on this device 🟡');
     }
   }
 
@@ -1052,24 +1072,8 @@ class KanbanStore {
     const cleanName = dbName.toLowerCase().replace(/[^a-z0-9_\-]/g, '');
     if (!cleanName || cleanName === 'default' || cleanName === 'board') return false;
 
-    // 1. Flush any pending saves for current database before switching or creating
-    if (this.saveTimeout !== null) {
-      clearTimeout(this.saveTimeout);
-      this.saveTimeout = null;
-    }
-    this.saveToLocalStorage();
-    const prevDb = this.currentDb || 'default';
-    const prevSnapshot = {
-      database: prevDb,
-      columns: JSON.parse(JSON.stringify(this.columns)),
-      tasks: JSON.parse(JSON.stringify(this.tasks)),
-      tags: JSON.parse(JSON.stringify(this.tags)),
-      favoriteTags: JSON.parse(JSON.stringify(this.favoriteTags)),
-      trash: JSON.parse(JSON.stringify(this.trash))
-    };
-    if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-      this.pushToServer(prevDb, prevSnapshot).catch(e => console.warn(e));
-    }
+    // 1. Save the current database before switching
+    this.flushCurrentDatabase();
 
     let initialColumns = (this.columns && this.columns.length > 0) ? JSON.parse(JSON.stringify(this.columns)) : JSON.parse(JSON.stringify(DEFAULT_COLUMNS));
     let initialTasks = [];
@@ -1077,7 +1081,6 @@ class KanbanStore {
     let initialFavoriteTags = {};
     let initialTrash = [];
 
-    const key = this.getStorageKey(cleanName);
     if (copyFrom && copyFrom !== 'none') {
       const cleanCopy = (copyFrom || '').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
       const sourceKey = this.getStorageKey(cleanCopy);
@@ -1103,24 +1106,14 @@ class KanbanStore {
       }
     }
 
-    const seedData = {
-      version: 1,
-      database: cleanName,
-      columns: initialColumns,
-      tasks: initialTasks,
-      tags: initialTags,
-      favoriteTags: initialFavoriteTags,
-      trash: initialTrash,
-      updatedAt: new Date().toISOString()
-    };
+    const createdAt = new Date().toISOString();
 
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem(key, JSON.stringify(seedData));
-      } catch (e) {}
-    }
+    // The new database replaces anything stored under the same name
+    this.forgetDatabase(cleanName);
+    this.markDirty(cleanName);
+    this.storeBoard(cleanName, { columns: initialColumns, tasks: initialTasks, tags: initialTags, favoriteTags: initialFavoriteTags, trash: initialTrash }, createdAt);
 
-    if (typeof fetch !== 'undefined') {
+    if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
       try {
         const endpoint = this.getApiEndpoint('/api/databases', false);
         const res = await fetch(endpoint, {
@@ -1131,7 +1124,7 @@ class KanbanStore {
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data.databases)) {
-            this.databases = data.databases;
+            this.databases = this.withUnsyncedDatabases(data.databases);
           }
         }
       } catch (e) {
@@ -1161,16 +1154,31 @@ class KanbanStore {
     this.tags = initialTags;
     this.favoriteTags = initialFavoriteTags;
     this.trash = initialTrash;
-    this.lastUpdatedAt = seedData.updatedAt;
+    this.lastUpdatedAt = createdAt;
     this.notify();
 
     // Push state to server to ensure empty seed is committed
-    if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-      await this.pushToServer(cleanName, seedData);
-    }
+    if (this.serverAvailable !== false) await this.syncDatabase(cleanName);
     this.notify();
 
     return true;
+  }
+
+  /** Keep databases the server does not know yet because they were created offline. */
+  withUnsyncedDatabases(serverDatabases) {
+    const unsynced = this.databases.filter(db => !serverDatabases.includes(db) && this.getSyncRecord(db).dirty);
+    return [...serverDatabases, ...unsynced];
+  }
+
+  /** Drop this device's copy of a database, including edits not yet sent. */
+  forgetDatabase(dbName) {
+    const cleanDb = this.cleanDbName(dbName);
+    delete this.syncRecords[cleanDb];
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.removeItem(this.getStorageKey(cleanDb));
+      localStorage.removeItem(this.getSyncRecordKey(cleanDb));
+    } catch (e) {}
   }
 
   async listDatabases() {
@@ -1180,7 +1188,7 @@ class KanbanStore {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.databases)) {
-          this.databases = data.databases;
+          this.databases = this.withUnsyncedDatabases(data.databases);
           if (typeof localStorage !== 'undefined') {
             try {
               localStorage.setItem('kanban_database_list', JSON.stringify(this.databases));
@@ -1207,9 +1215,9 @@ class KanbanStore {
 
     // 2. Remove from local databases array and local storage immediately
     this.databases = this.databases.filter(d => d !== cleanName);
+    this.forgetDatabase(cleanName);
     if (typeof localStorage !== 'undefined') {
       try {
-        localStorage.removeItem(this.getStorageKey(cleanName));
         localStorage.setItem('kanban_database_list', JSON.stringify(this.databases));
       } catch (e) {}
     }
@@ -1221,7 +1229,7 @@ class KanbanStore {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.databases)) {
-          this.databases = data.databases.filter(d => d !== cleanName);
+          this.databases = this.withUnsyncedDatabases(data.databases).filter(d => d !== cleanName);
           if (typeof localStorage !== 'undefined') {
             try {
               localStorage.setItem('kanban_database_list', JSON.stringify(this.databases));
@@ -1258,38 +1266,10 @@ class KanbanStore {
       return { success: false, error: 'Selected tasks not found in active database' };
     }
 
-    // 1. Fetch or initialize target database data
-    let targetData = null;
-
-    // Check server first if available
-    if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-      try {
-        const endpoint = `${this.getApiEndpoint('/api/board', false)}?db=${encodeURIComponent(cleanTarget)}`;
-        const res = await fetch(endpoint, { cache: 'no-cache' });
-        if (res.ok) {
-          const json = await res.json();
-          if (json && Array.isArray(json.tasks)) {
-            targetData = json;
-          }
-        }
-      } catch (e) {
-        console.warn('Could not fetch target database from server, checking local storage', e);
-      }
-    }
-
-    // Fallback to local storage
-    if (!targetData && typeof localStorage !== 'undefined') {
-      try {
-        const key = this.getStorageKey(cleanTarget);
-        let stored = localStorage.getItem(key);
-        if (!stored && (cleanTarget === 'default' || cleanTarget === 'board')) {
-          stored = localStorage.getItem(STORAGE_KEY);
-        }
-        if (stored) {
-          targetData = JSON.parse(stored);
-        }
-      } catch (e) {}
-    }
+    // 1. Bring this device's copy of the target up to date, or use what it has if offline
+    if (this.serverAvailable !== false) await this.syncDatabase(cleanTarget);
+    this.getSyncRecord(cleanTarget);
+    let targetData = this.readStoredBoard(cleanTarget);
 
     // If still null, create empty target structure
     if (!targetData) {
@@ -1363,11 +1343,8 @@ class KanbanStore {
     targetData.updatedAt = nowIso;
 
     // 3. Save target database to localStorage and server
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem(this.getStorageKey(cleanTarget), JSON.stringify(targetData));
-      } catch (e) {}
-    }
+    this.markDirty(cleanTarget);
+    this.storeBoard(cleanTarget, this.normalizeBoard(targetData), targetData.updatedAt);
 
     // Register cleanTarget in this.databases if not present
     if (!this.databases.includes(cleanTarget)) {
@@ -1379,9 +1356,7 @@ class KanbanStore {
       }
     }
 
-    if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-      await this.pushToServer(cleanTarget, targetData);
-    }
+    if (this.serverAvailable !== false) await this.syncDatabase(cleanTarget);
 
     // 4. If action is move, remove tasks from active database
     if (action === 'move') {
@@ -1805,27 +1780,12 @@ class KanbanStore {
 
   importRtmJson(dataOrString, targetDbName = null) {
     try {
-      // 1. Flush any pending saves to current database before switching or importing
-      if (this.saveTimeout !== null) {
-        clearTimeout(this.saveTimeout);
-        this.saveTimeout = null;
-      }
-      this.saveToLocalStorage();
-      const prevDb = this.currentDb || 'default';
-      const prevSnapshot = {
-        database: prevDb,
-        columns: JSON.parse(JSON.stringify(this.columns)),
-        tasks: JSON.parse(JSON.stringify(this.tasks)),
-        tags: JSON.parse(JSON.stringify(this.tags)),
-        favoriteTags: JSON.parse(JSON.stringify(this.favoriteTags)),
-        trash: JSON.parse(JSON.stringify(this.trash))
-      };
-      if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-        this.pushToServer(prevDb, prevSnapshot).catch(e => console.warn(e));
-      }
+      // 1. Save the current database before switching or importing
+      this.flushCurrentDatabase();
 
       const cleanDb = (targetDbName || this.currentDb || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
       this.currentDb = cleanDb;
+      this.getSyncRecord(cleanDb); // Capture the synced state before replacing the board
       try {
         if (typeof localStorage !== 'undefined') localStorage.setItem('kanban_active_db', cleanDb);
       } catch (e) {}
@@ -1854,22 +1814,12 @@ class KanbanStore {
         this.trash = Array.isArray(converted.trash) ? converted.trash.map(t => this.normalizeTask(t)) : [];
         this.lastUpdatedAt = new Date().toISOString();
 
+        this.markDirty(cleanDb);
         this.saveToLocalStorage();
         this.notify();
 
-        let savePromise = null;
-        if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-          const importSnapshot = {
-            database: cleanDb,
-            columns: this.columns,
-            tasks: this.tasks,
-            tags: this.tags,
-            favoriteTags: this.favoriteTags,
-            trash: this.trash
-          };
-          savePromise = this.pushToServer(cleanDb, importSnapshot).catch(e => console.warn('RTM import server push error:', e));
-          this.lastImportPromise = savePromise;
-        }
+        const savePromise = this.serverAvailable !== false ? this.syncDatabase(cleanDb) : null;
+        this.lastImportPromise = savePromise;
 
         return { success: true, count: this.tasks.length, trashCount: this.trash.length, database: this.currentDb, savePromise };
       }
@@ -1882,27 +1832,12 @@ class KanbanStore {
 
   importJson(jsonString, targetDbName = null) {
     try {
-      // 1. Flush any pending saves to current database before switching or importing
-      if (this.saveTimeout !== null) {
-        clearTimeout(this.saveTimeout);
-        this.saveTimeout = null;
-      }
-      this.saveToLocalStorage();
-      const prevDb = this.currentDb || 'default';
-      const prevSnapshot = {
-        database: prevDb,
-        columns: JSON.parse(JSON.stringify(this.columns)),
-        tasks: JSON.parse(JSON.stringify(this.tasks)),
-        tags: JSON.parse(JSON.stringify(this.tags)),
-        favoriteTags: JSON.parse(JSON.stringify(this.favoriteTags)),
-        trash: JSON.parse(JSON.stringify(this.trash))
-      };
-      if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-        this.pushToServer(prevDb, prevSnapshot).catch(e => console.warn(e));
-      }
+      // 1. Save the current database before switching or importing
+      this.flushCurrentDatabase();
 
       const cleanDb = (targetDbName || this.currentDb || 'default').toLowerCase().replace(/[^a-z0-9_\-]/g, '') || 'default';
       this.currentDb = cleanDb;
+      this.getSyncRecord(cleanDb); // Capture the synced state before replacing the board
       try {
         if (typeof localStorage !== 'undefined') localStorage.setItem('kanban_active_db', cleanDb);
       } catch (e) {}
@@ -1933,22 +1868,12 @@ class KanbanStore {
         this.trash = Array.isArray(data.trash) ? data.trash.map(t => this.normalizeTask(t)) : [];
         this.lastUpdatedAt = data.updatedAt || new Date().toISOString();
 
+        this.markDirty(cleanDb);
         this.saveToLocalStorage();
         this.notify();
 
-        let savePromise = null;
-        if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
-          const importSnapshot = {
-            database: cleanDb,
-            columns: this.columns,
-            tasks: this.tasks,
-            tags: this.tags,
-            favoriteTags: this.favoriteTags,
-            trash: this.trash
-          };
-          savePromise = this.pushToServer(cleanDb, importSnapshot).catch(e => console.warn('JSON import server push error:', e));
-          this.lastImportPromise = savePromise;
-        }
+        const savePromise = this.serverAvailable !== false ? this.syncDatabase(cleanDb) : null;
+        this.lastImportPromise = savePromise;
         return true;
       }
       return false;
