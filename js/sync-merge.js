@@ -51,9 +51,13 @@
       inBase.has(value) ? inLocal.has(value) && inRemote.has(value) : true);
   }
 
-  /** Merge two edited copies of one item. The newer edit wins a field both changed. */
-  function mergeItem(base, local, remote) {
-    const winner = editTime(remote) > editTime(local) ? remote : local;
+  /**
+   * Merge two edited copies of one item. The newer edit wins a field both changed.
+   * `preferRemote` decides when neither is newer, as for columns, which have no times.
+   */
+  function mergeItem(base, local, remote, preferRemote) {
+    const lead = editTime(remote) - editTime(local);
+    const winner = lead > 0 || (lead === 0 && preferRemote) ? remote : local;
     const merged = {};
     const setField = (key, value) => { if (value !== undefined) merged[key] = value; };
     const grouped = new Set();
@@ -87,24 +91,27 @@
   }
 
   /** Merge maps of id -> item. A deletion never discards the other side's edit. */
-  function mergeItems(base, local, remote) {
+  function mergeItems(base, local, remote, preferRemote) {
     const merged = new Map();
     new Set([...remote.keys(), ...local.keys()]).forEach(id => {
       const b = base ? base.get(id) : undefined;
       const l = local.get(id);
       const r = remote.get(id);
-      if (l && r) merged.set(id, mergeItem(b, l, r));
+      if (l && r) merged.set(id, mergeItem(b, l, r, preferRemote));
       else if (!b || !sameItem(b, l || r)) merged.set(id, l || r);
     });
     return merged;
   }
 
-  /** Merge plain key -> value maps such as tag colors. This device wins a tie. */
-  function mergeMap(base, local, remote) {
+  /** Merge plain key -> value maps such as tag colors. `preferRemote` decides ties. */
+  function mergeMap(base, local, remote, preferRemote) {
     const merged = {};
     new Set([...Object.keys(remote), ...Object.keys(local)]).forEach(key => {
       const localChanged = !base || !same(local[key], base[key]);
-      const value = localChanged && (key in local || base) ? local[key] : remote[key];
+      const remoteChanged = !base || !same(remote[key], base[key]);
+      let useLocal = localChanged && !(preferRemote && remoteChanged);
+      if (!base && !(key in local && key in remote)) useLocal = key in local;
+      const value = useLocal ? local[key] : remote[key];
       if (value !== undefined) merged[key] = value;
     });
     return merged;
@@ -153,9 +160,9 @@
     return index;
   }
 
-  function mergeBoards(base, local, remote) {
-    const tasks = mergeItems(base && indexTasks(base), indexTasks(local), indexTasks(remote));
-    const columns = mergeItems(base && byId(base.columns), byId(local.columns), byId(remote.columns));
+  function mergeBoards(base, local, remote, preferRemote = false) {
+    const tasks = mergeItems(base && indexTasks(base), indexTasks(local), indexTasks(remote), preferRemote);
+    const columns = mergeItems(base && byId(base.columns), byId(local.columns), byId(remote.columns), preferRemote);
 
     // Never drop a column that a merged task still sits in.
     const knownColumns = byId([...(base ? base.columns : []), ...remote.columns, ...local.columns]);
@@ -179,8 +186,8 @@
         .map(id => columns.get(id)),
       tasks: pick('tasks', false),
       trash: pick('trash', true),
-      tags: mergeMap(base && base.tags, local.tags, remote.tags),
-      favoriteTags: mergeMap(base && base.favoriteTags, local.favoriteTags, remote.favoriteTags)
+      tags: mergeMap(base && base.tags, local.tags, remote.tags, preferRemote),
+      favoriteTags: mergeMap(base && base.favoriteTags, local.favoriteTags, remote.favoriteTags, preferRemote)
     };
   }
 

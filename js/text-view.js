@@ -170,13 +170,7 @@ class TextView {
 
     toolbar.querySelector('.btn-download-text').addEventListener('click', () => {
       const text = this.generatePlainText();
-      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `kanban-tableau-${new Date().toISOString().slice(0, 10)}.txt`;
-      a.click();
-      URL.revokeObjectURL(url);
+      saveTextFile(`kanban-tableau-${new Date().toISOString().slice(0, 10)}.txt`, text, 'text/plain');
     });
   }
 

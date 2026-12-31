@@ -12,6 +12,8 @@ A cross-platform Kanban application supporting **Mobile (Phones), iPad/Tablets, 
 - **Tabular List View**: Comprehensive data table of all tasks, states, priorities, assignees, and dates with sorting, search filtering, 4-line row clamp, and inline state transitions.
 - **Text-Only View**: Clean, accessible fixed-width monospace outline of all tasks and states, complete with 2-way plain text batch sync and one-click copy/export.
 - **Offline Edits & Multi-Device Merge**: Every edit is saved on the device first. If the server can't be reached, edits are kept (also across reloads) and sent once it is back. Changes from two devices are merged task by task; if both changed the same field, the newer edit wins.
+- **Quiet Sync**: Browsers and the app contact the server only while in use: on opening, on getting the focus, after edits, and on the first click or key press after a minute. Click the sync status to sync at any time.
+- **Android App**: Works on its own or synced with the server. See [mobile/README.md](mobile/README.md).
 
 ---
 

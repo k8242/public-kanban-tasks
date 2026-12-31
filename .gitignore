@@ -24,3 +24,15 @@ Thumbs.db
 
 # Data JSON files are tracked exclusively on the private_data branch, never on main
 data/*.json
+data/server_id
+
+# Android app: installed packages, copied web files, build output and signing keys
+node_modules/
+mobile/www/
+mobile/android/**/build/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/keystore.properties
+*.keystore
+*.jks
+*.apk

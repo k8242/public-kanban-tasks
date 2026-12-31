@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The three columns from the web app's icon, inside the adaptive icon safe zone -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#E6FFFFFF" android:pathData="M34,34h8a2,2 0 0 1 2,2v34a2,2 0 0 1 -2,2h-8a2,2 0 0 1 -2,-2v-34a2,2 0 0 1 2,-2z" />
+    <path android:fillColor="#B3FFFFFF" android:pathData="M50,34h8a2,2 0 0 1 2,2v20a2,2 0 0 1 -2,2h-8a2,2 0 0 1 -2,-2v-20a2,2 0 0 1 2,-2z" />
+    <path android:fillColor="#CCFFFFFF" android:pathData="M66,34h8a2,2 0 0 1 2,2v27a2,2 0 0 1 -2,2h-8a2,2 0 0 1 -2,-2v-27a2,2 0 0 1 2,-2z" />
+</vector>
