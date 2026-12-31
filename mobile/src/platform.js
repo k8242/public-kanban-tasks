@@ -12,7 +12,8 @@
   const MODE_KEY = 'kanban_app_mode'; // 'phone' | 'server', unset until the first choice
   const URL_KEY = 'kanban_server_url';
 
-  let active = true;
+  let inFront = true;
+  let focused = true; // False under the notification shade or a system dialog
 
   const platform = {
     mode: localStorage.getItem(MODE_KEY),
@@ -35,20 +36,26 @@
       localStorage.setItem(MODE_KEY, 'server');
     },
 
-    /** False while the app is in the background. */
-    isActive: () => active,
+    /** False while the app is in the background or has lost the focus. */
+    isActive: () => inFront && focused,
 
     /** Call `callback` when it is worth syncing again although nothing was edited. */
     onWake(callback) {
       App.addListener('appStateChange', ({ isActive }) => {
-        active = isActive;
+        inFront = isActive;
+        focused = isActive;
         if (isActive) callback();
       });
       window.addEventListener('online', callback);
-      // Turning on a VPN from the quick settings causes no other event than this one
-      window.addEventListener('focus', () => {
-        if (window.kanbanStore.serverAvailable === false) callback();
-      });
+      window.addEventListener('blur', () => { focused = false; });
+      // Turning on a VPN from the quick settings causes no other event than this one.
+      // A touch also counts, in case Android doesn't report that the focus is back.
+      ['focus', 'pointerdown'].forEach(type => window.addEventListener(type, () => {
+        if (focused) return;
+        focused = true;
+        const store = window.kanbanStore;
+        if (store.serverAvailable === false || store.hasUnsentEdits()) callback();
+      }, true));
     },
 
     /** Send a request outside the web page and return the parts of a `Response` the store uses. */

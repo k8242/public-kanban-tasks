@@ -4,6 +4,7 @@ KANBAN PYTHON EDITION — REVISION HISTORY
 
 TABLE OF CONTENTS (Most Recent First)
 --------------------------------------------------------------------------------
+19. [Batch 6.3] feat: sync only while the app or browser window is in use
 18. [Batch 6.2] feat: add Android app with a phone-only mode
 17. [Batch 6.1] fix: keep offline edits and merge changes from multiple devices
 16. [Batch 5.6] docs: add Kanban board screenshot to README.md
@@ -27,6 +28,30 @@ TABLE OF CONTENTS (Most Recent First)
 ================================================================================
 DETAILED REVISION LOG (Most Recent First)
 ================================================================================
+
+--------------------------------------------------------------------------------
+19. [Batch 6.3] feat: sync only while the app or browser window is in use
+--------------------------------------------------------------------------------
+Date:   2026-12-31
+Agent:  Claude Code
+Model:  Claude Opus 5.6
+Branch: claude/project-thread-ug9zea
+Files:
+  - js/models.js
+  - serve.py
+  - mobile/src/platform.js, mobile/android/app/build.gradle, mobile/README.md
+  - test_sync.js
+  - README.md, revisions.txt
+
+Summary:
+  Browsers no longer poll every 12 seconds. They sync when opened, when the window gets
+  the focus, after edits, on reconnecting, and on the first click or key press more than
+  a minute after the last sync.
+  - Retries of unsent edits use the same growing waits in browsers and the Android app,
+    and pause while the window or app does not have the focus.
+  - GET `/api/board` accepts `ifRevision` and answers `{"unchanged": true}` instead of
+    sending the whole board again.
+  - The Android app is version 1.2.
 
 --------------------------------------------------------------------------------
 18. [Batch 6.2] feat: add Android app with a phone-only mode

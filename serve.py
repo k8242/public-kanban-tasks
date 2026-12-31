@@ -537,7 +537,10 @@ class KanbanRequestHandler(SimpleHTTPRequestHandler):
         path, query = self.parse_url()
         if path == "/api/board":
             db_name = query.get("db") or "default"
-            self.send_json(200, with_revision(read_board_data(db_name)))
+            board = with_revision(read_board_data(db_name))
+            if query.get("ifRevision") == board["revision"]:
+                board = {"unchanged": True, "revision": board["revision"]}
+            self.send_json(200, board)
             return
         if path == "/api/databases":
             dbs = list_databases()

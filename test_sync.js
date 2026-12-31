@@ -21,6 +21,10 @@ class Device {
     this.online = true;
     this.loseNextSaveReply = false;
     this.retryWaits = [];
+    this.fastRetries = Boolean(platform);
+    this.requests = [];
+    this.focused = true;
+    this.listeners = {};
     this.storage = storage;
     if (db !== 'default') this.storage.kanban_active_db = db;
   }
@@ -30,6 +34,8 @@ class Device {
     const { storage } = this;
     const self = this;
     if (this.store) clearTimeout(this.store.saveTimeout);
+    this.listeners = {};
+    const addEventListener = (type, run) => { (this.listeners[type] = this.listeners[type] || []).push(run); };
     const context = {
       console: { log() {}, warn() {}, error() {} },
       localStorage: {
@@ -38,15 +44,12 @@ class Device {
         removeItem: k => { delete storage[k]; }
       },
       location: { protocol: 'http:' },
-      addEventListener() {},
-      setInterval() {}, // Tests call sync() instead of waiting for the timer
-      // The app's long retry waits run 1000 times faster and are recorded
-      setTimeout: (fn, ms) => {
-        if (self.platform && ms >= 15000) self.retryWaits.push(ms / 1000);
-        return setTimeout(fn, self.platform && ms >= 15000 ? ms / 1000 : ms);
-      },
-      clearTimeout, AbortController,
+      addEventListener,
+      document: { visibilityState: 'visible', hasFocus: () => self.focused, addEventListener },
+      setInterval() { assert.fail('must not use a repeating timer'); },
+      setTimeout, clearTimeout, AbortController,
       async fetch(url, options = {}) {
+        self.requests.push(url);
         if (!self.online) throw new Error('offline');
         const res = await fetch(baseUrl + url, options);
         if (options.method === 'PUT' && self.loseNextSaveReply) {
@@ -61,12 +64,24 @@ class Device {
     vm.createContext(context);
     SOURCES.forEach(source => vm.runInContext(source, context));
     this.store = context.kanbanStore;
+    // Long retry waits run 1000 times faster and are recorded
+    const { setRetryTimer } = this.store;
+    this.store.setRetryTimer = delay => {
+      const speedUp = this.fastRetries && delay >= 15000;
+      if (speedUp) this.retryWaits.push(delay / 1000);
+      setRetryTimer.call(this.store, speedUp ? delay / 1000 : delay);
+    };
     await this.sync();
     return this;
   }
 
   async sync() {
     return this.store.syncAll();
+  }
+
+  /** Send an event such as `focus` or `click` to the page. */
+  fire(type) {
+    (this.listeners[type] || []).forEach(run => run({ type }));
   }
 
   titles() {
@@ -493,6 +508,86 @@ const tests = {
     app.platform.wake();
     await pause(500);
     assert.ok((await serverBoard()).tasks.some(t => t.id === `${db}_g`));
+  },
+
+  async 'a browser sends nothing while idle, and syncs when it is used again'(db) {
+    const [one, two] = await twoDevices(db);
+    await pause(400);
+    one.store.updateTask('a', { title: 'edited elsewhere' });
+    await one.sync();
+    two.requests = [];
+    two.fire('click'); // Synced just now, so there is no need to check again
+    two.focused = false;
+    ['online', 'visibilitychange'].forEach(type => two.fire(type));
+    await pause(500);
+    assert.deepStrictEqual(two.requests, []);
+
+    two.focused = true;
+    ['visibilitychange', 'focus', 'click'].forEach(type => two.fire(type));
+    await pause(500);
+    assert.strictEqual(two.requests.length, 1);
+    assert.strictEqual(two.task('a').title, 'edited elsewhere');
+
+    for (const type of ['click', 'keydown']) {
+      two.store.lastSyncTime -= 61000;
+      two.fire(type);
+      two.fire(type);
+      await pause(500);
+    }
+    assert.strictEqual(two.requests.length, 3);
+  },
+
+  async 'a browser pauses retries without the focus and resumes with it'(db) {
+    const [one] = await twoDevices(db);
+    one.fastRetries = true;
+    one.online = false;
+    one.store.addTask({ id: 'd', title: 'd' });
+    await pause(400);
+    assert.deepStrictEqual(one.retryWaits.slice(0, 3), [15, 30, 60]);
+    one.focused = false;
+    await pause(50);
+    one.requests = [];
+    await pause(700);
+    assert.deepStrictEqual(one.requests, []);
+
+    one.retryWaits = [];
+    one.focused = true;
+    one.fire('focus');
+    await pause(400);
+    assert.strictEqual(one.retryWaits[0], 15);
+    one.online = true;
+    await pause(500);
+    assert.ok((await serverBoard(db)).tasks.some(t => t.id === 'd'));
+  },
+
+  async 'an edit is sent once even if the focus is lost right after it'(db) {
+    const [one] = await twoDevices(db);
+    await pause(400);
+    one.fastRetries = true;
+    one.store.addTask({ id: 'd', title: 'd' });
+    one.focused = false;
+    await pause(500);
+    assert.ok((await serverBoard(db)).tasks.some(t => t.id === 'd'));
+
+    one.online = false;
+    one.requests = [];
+    one.store.addTask({ id: 'e', title: 'e' });
+    await pause(700);
+    assert.strictEqual(one.requests.length, 1);
+    assert.deepStrictEqual(one.retryWaits, []);
+  },
+
+  async 'the server leaves out a board that has not changed'(db) {
+    const [one] = await twoDevices(db);
+    const { revision } = await serverBoard(db);
+    const ask = async known => (await fetch(`${baseUrl}/api/board?db=${db}&ifRevision=${known}`)).json();
+    assert.deepStrictEqual(await ask(revision), { unchanged: true, revision });
+    assert.strictEqual((await ask('old')).tasks.length, 3);
+
+    one.requests = [];
+    assert.strictEqual(await one.sync(), true);
+    assert.ok(one.requests[0].endsWith(`ifRevision=${revision}`));
+    assert.deepStrictEqual(one.titles(), ['a', 'b', 'c']);
   },
 
   async 'the server ID stays the same'() {

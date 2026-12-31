@@ -5,7 +5,7 @@ The Android app wraps the web app from the parent folder with [Capacitor](https:
 - **This phone only**: no server needed. Use 💾 to share a backup file.
 - **Connect to a server**: syncs with `serve.py`. The app works offline and merges changes when it can reach the server again. Tasks already on the phone are added to the server.
 
-The app doesn't contact the server while you aren't using it. It syncs when you open it or return to it, after each edit, when the phone gets back online, and when you tap "Sync now" behind the sync status. If the server can't be reached, it retries only while there are unsent edits and the app is open: after 15 seconds at first, then less often, up to every 5 minutes.
+The app doesn't contact the server while you aren't using it. It syncs when you open it or return to it, after each edit, when the phone gets back online, and when you tap "Sync now" behind the sync status. If the server can't be reached, it retries only while there are unsent edits and the app has the focus: after 15 seconds at first, then less often, up to every 5 minutes. Retrying pauses when you switch to another app, turn the screen off or pull down the notification shade, and continues right away when you come back.
 
 The server has no login and uses plain HTTP, so reach it only over your own network or a VPN.
 
