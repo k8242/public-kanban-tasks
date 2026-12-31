@@ -16,7 +16,8 @@ const SOURCES = ['js/sync-merge.js', 'js/models.js'].map(f => fs.readFileSync(pa
 let baseUrl = '';
 
 class Device {
-  constructor(db = 'default', storage = {}) {
+  constructor(db = 'default', storage = {}, platform = null) {
+    this.platform = platform;
     this.online = true;
     this.loseNextSaveReply = false;
     this.storage = storage;
@@ -50,6 +51,7 @@ class Device {
       }
     };
     context.window = context;
+    if (this.platform) context.KanbanPlatform = this.platform;
     vm.createContext(context);
     SOURCES.forEach(source => vm.runInContext(source, context));
     this.store = context.kanbanStore;
@@ -68,6 +70,27 @@ class Device {
   task(id) {
     return this.store.getTask(id);
   }
+}
+
+/** The Android app: starts on the phone only, and reaches servers through the platform object. */
+function phone(storage = {}) {
+  const platform = {
+    serverUrl: '',
+    request: (url, options) => {
+      if (!device.online) throw new Error('offline');
+      return fetch(url, options);
+    }
+  };
+  const device = new Device('default', storage, platform);
+  device.connect = (url = baseUrl, id = 'server-1') => {
+    platform.serverUrl = url;
+    return device.store.changeServer(id);
+  };
+  device.disconnect = () => {
+    platform.serverUrl = '';
+    return device.store.changeServer();
+  };
+  return device;
 }
 
 async function serverBoard(db = 'default') {
@@ -328,6 +351,78 @@ const tests = {
     await one.store.lastImportPromise;
     await two.sync();
     assert.deepStrictEqual(two.titles(), ['z']);
+  },
+
+  async 'the app works without a server and keeps tasks across restarts'() {
+    const app = phone();
+    app.platform.request = () => assert.fail('must not contact a server');
+    await app.open();
+    app.store.addTask({ id: 'p', title: 'p' });
+    await app.store.createDatabase('home');
+    app.store.addTask({ id: 'h', title: 'h' });
+    await app.open();
+    assert.deepStrictEqual(app.titles(), ['h']);
+    await app.store.switchDatabase('default');
+    assert.deepStrictEqual(app.titles(), ['p']);
+    assert.strictEqual(app.store.syncStatus, 'local');
+  },
+
+  async 'connecting the app to a server adds its tasks and keeps the server\'s'(db) {
+    const server = await new Device().open();
+    server.store.addTask({ id: `${db}_s`, title: 'on server' });
+    server.store.columns[0].title = 'Renamed on server';
+    server.store.save();
+    await server.sync();
+    const app = await phone().open();
+    app.store.addTask({ id: `${db}_p`, title: 'on phone' });
+    await app.store.createDatabase(db);
+    app.store.addTask({ id: 'h', title: 'h' });
+    assert.strictEqual(await app.connect(), true);
+    await server.sync();
+    assert.ok(server.task(`${db}_s`) && server.task(`${db}_p`));
+    assert.strictEqual(server.store.columns[0].title, 'Renamed on server');
+    assert.deepStrictEqual((await serverBoard(db)).tasks.map(t => t.id), ['h']);
+    assert.ok(app.store.databases.includes(db));
+  },
+
+  async 'going phone-only and back to the same server merges both sides'(db) {
+    const server = await new Device().open();
+    ['a', 'b'].forEach(id => server.store.addTask({ id: `${db}_${id}`, title: id }));
+    await server.sync();
+    const app = await phone().open();
+    await app.connect();
+    await app.disconnect();
+    app.store.deleteTask(`${db}_a`);
+    app.store.permanentlyDeleteTask(`${db}_a`);
+    app.store.addTask({ id: `${db}_c`, title: 'c' });
+    await app.open();
+    server.store.updateTask(`${db}_b`, { title: 'b edited' });
+    await server.sync();
+    assert.ok(await app.connect(baseUrl.replace('127.0.0.1', 'localhost'))); // Same server, new address
+    await server.sync();
+    assert.strictEqual(server.task(`${db}_a`), undefined);
+    assert.strictEqual(app.task(`${db}_b`).title, 'b edited');
+    assert.ok(server.task(`${db}_c`));
+  },
+
+  async 'connecting to a different server does not delete its tasks'(db) {
+    const app = await phone().open();
+    await app.connect(baseUrl, 'server-1');
+    app.store.addTask({ id: `${db}_x`, title: 'x' });
+    await app.store.syncDatabase();
+    const before = (await serverBoard()).tasks.length;
+    app.store.tasks = [];
+    app.store.save();
+    await app.disconnect();
+    await app.connect(baseUrl, 'server-2');
+    assert.strictEqual((await serverBoard()).tasks.length, before);
+  },
+
+  async 'the server ID stays the same'() {
+    const ids = [];
+    for (let i = 0; i < 2; i++) ids.push((await (await fetch(`${baseUrl}/api/health`)).json()).serverId);
+    assert.ok(ids[0]);
+    assert.strictEqual(ids[0], ids[1]);
   },
 
   async 'the server refuses a stale save and still accepts one without a revision'(db) {

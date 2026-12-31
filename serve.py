@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
+import uuid
 
 PORT: int = int(os.environ.get("PORT", "8080"))
 ROOT_DIR: str = os.path.dirname(os.path.abspath(__file__))
@@ -421,6 +422,23 @@ def with_revision(data: Dict[str, Any]) -> Dict[str, Any]:
     return {**data, "revision": board_revision(data)}
 
 
+def server_id() -> str:
+    """Return a stable ID for this data folder, so the app can recognize the server at a new address."""
+    id_file = os.path.join(DATA_DIR, "server_id")
+    with DATA_MUTEX:
+        try:
+            with open(id_file, "r", encoding="utf-8") as f:
+                saved = f.read().strip()
+            if saved:
+                return saved
+        except FileNotFoundError:
+            pass
+        new_id = uuid.uuid4().hex
+        with open(id_file, "w", encoding="utf-8") as f:
+            f.write(new_id)
+        return new_id
+
+
 def write_board_data(
     data: Dict[str, Any],
     commit_msg: Optional[str] = None,
@@ -534,6 +552,7 @@ class KanbanRequestHandler(SimpleHTTPRequestHandler):
                     "status": "ok",
                     "mode": "server-hosted",
                     "runtime": "python",
+                    "serverId": server_id(),
                     "storageFile": "data/board.json",
                     "logFile": "logs/server.log",
                     "taskCount": len(data.get("tasks") or []),

@@ -4,6 +4,7 @@ KANBAN PYTHON EDITION — REVISION HISTORY
 
 TABLE OF CONTENTS (Most Recent First)
 --------------------------------------------------------------------------------
+18. [Batch 6.2] feat: add Android app with a phone-only mode
 17. [Batch 6.1] fix: keep offline edits and merge changes from multiple devices
 16. [Batch 5.6] docs: add Kanban board screenshot to README.md
 15. [Batch 5.5] chore: revert LICENSE copyright holder to original (828cdea)
@@ -26,6 +27,27 @@ TABLE OF CONTENTS (Most Recent First)
 ================================================================================
 DETAILED REVISION LOG (Most Recent First)
 ================================================================================
+
+--------------------------------------------------------------------------------
+18. [Batch 6.2] feat: add Android app with a phone-only mode
+--------------------------------------------------------------------------------
+Date:   2026-12-31
+Agent:  Claude Code
+Model:  Claude Opus 5.6
+Branch: claude/project-thread-ug9zea
+Files:
+  - mobile/ (new)
+  - serve.py, .gitignore
+  - js/models.js, js/sync-merge.js, js/app.js, js/text-view.js
+  - test_sync.js
+  - README.md, revisions.txt
+
+Summary:
+  Added an Android app in `mobile/` that packages the web app with Capacitor. It keeps
+  tasks on the phone only or syncs with a server, and can switch between the two.
+  - `js/models.js` reaches the server through `window.KanbanPlatform` in the app.
+  - `/api/health` returns a `serverId`, kept in `data/server_id`, so the app recognizes
+    the same server at another address.
 
 --------------------------------------------------------------------------------
 17. [Batch 6.1] fix: keep offline edits and merge changes from multiple devices

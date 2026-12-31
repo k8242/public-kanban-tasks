@@ -169,7 +169,9 @@ class KanbanStore {
 
     // Sync State
     this.syncStatus = 'connecting'; // 'connecting' | 'synced' | 'saving' | 'local' | 'error'
-    this.serverAvailable = null;
+    // Set by the Android app: where the server is, if any, and how to reach it
+    this.platform = (typeof window !== 'undefined' && window.KanbanPlatform) || null;
+    this.serverAvailable = this.isStandalone() ? false : null;
     this.lastUpdatedAt = null;
     this.saveTimeout = null;
     this.syncRecords = {};  // Per database: what the server last had, and whether we have unsent edits
@@ -307,9 +309,31 @@ class KanbanStore {
     }
   }
 
+  /** True in the Android app when it keeps all data on the phone. */
+  isStandalone() {
+    return Boolean(this.platform) && !this.platform.serverUrl;
+  }
+
+  /** `fetch` for the server API. The app sends it natively, as pages can't call plain HTTP. */
+  async apiFetch(endpoint, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+    if (this.isStandalone()) throw new Error('No server is set up');
+    if (this.platform) return this.platform.request(endpoint, options, timeoutMs);
+
+    // Guarantee the request never hangs if the server is unreachable
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      return await fetch(endpoint, controller ? { ...options, signal: controller.signal } : options);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
   getApiEndpoint(customPath = '/api/board', includeDb = true) {
     let base = customPath;
-    if (typeof window !== 'undefined' && window.location) {
+    if (this.platform) {
+      base = `${this.platform.serverUrl}${customPath}`;
+    } else if (typeof window !== 'undefined' && window.location) {
       if (!window.location.protocol.startsWith('http')) {
         base = `http://localhost:8080${customPath}`;
       }
@@ -352,6 +376,7 @@ class KanbanStore {
       record.revision = saved.revision || null;
       record.updatedAt = saved.updatedAt || null;
       record.dirty = Boolean(saved.dirty);
+      record.preferRemote = Boolean(saved.preferRemote);
       // While there are no unsent edits, the stored board is the base
       record.base = record.dirty ? (saved.base || null) : stored;
     } else if (stored) {
@@ -364,10 +389,10 @@ class KanbanStore {
 
   saveSyncRecord(dbName) {
     if (typeof localStorage === 'undefined') return;
-    const { revision, updatedAt, dirty, base } = this.getSyncRecord(dbName);
+    const { revision, updatedAt, dirty, base, preferRemote } = this.getSyncRecord(dbName);
     const key = this.getSyncRecordKey(dbName);
     try {
-      localStorage.setItem(key, JSON.stringify({ revision, updatedAt, dirty, base: dirty ? base : null }));
+      localStorage.setItem(key, JSON.stringify({ revision, updatedAt, dirty, preferRemote, base: dirty ? base : null }));
     } catch (e) {
       console.warn('Not enough local storage for the full sync record', e);
       try {
@@ -416,6 +441,11 @@ class KanbanStore {
       // Pick up changes from other devices, and retry unsent edits after losing the server
       const sync = () => this.syncAll();
       setInterval(sync, SYNC_INTERVAL_MS);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') sync();
+        });
+      }
       window.addEventListener('focus', sync);
       window.addEventListener('online', sync);
     }
@@ -423,6 +453,10 @@ class KanbanStore {
 
   /** Sync the open database, plus any other database with unsent edits. */
   async syncAll() {
+    if (this.isStandalone()) {
+      this.showOfflineStatus();
+      return false;
+    }
     const wasOnline = this.serverAvailable;
     if (!(await this.syncDatabase(this.currentDb))) return false;
     if (!wasOnline) await this.listDatabases();
@@ -432,7 +466,45 @@ class KanbanStore {
     return true;
   }
 
+  /**
+   * Start or stop using a server, after `platform.serverUrl` has changed.
+   * `serverId` names the server's data, so that reaching the same server at another
+   * address continues where it left off, and a different server gets a full merge.
+   */
+  async changeServer(serverId = null) {
+    if (this.saveTimeout !== null) {
+      clearTimeout(this.saveTimeout);
+      this.saveTimeout = null;
+    }
+    this.saveToLocalStorage();
+    if (this.isStandalone()) {
+      this.serverAvailable = false;
+      this.showOfflineStatus();
+      return true;
+    }
+    if (localStorage.getItem('kanban_server_id') !== serverId) {
+      this.databases.forEach(db => this.startSyncFromScratch(db));
+      localStorage.setItem('kanban_server_id', serverId);
+    }
+    this.serverAvailable = null;
+    this.setSyncStatus('connecting', 'Connecting to Server...');
+    const synced = await this.syncAll();
+    this.notify();
+    return synced;
+  }
+
+  /** Forget what an earlier server had. Tasks on this device will be added to the new one. */
+  startSyncFromScratch(dbName) {
+    const stored = this.readStoredBoard(dbName);
+    const hasTasks = Boolean(stored) && [stored.tasks, stored.trash].some(list => Array.isArray(list) && list.length > 0);
+    this.syncRecords[this.cleanDbName(dbName)] = {
+      revision: null, updatedAt: null, base: null, dirty: hasTasks, preferRemote: true, edits: 0
+    };
+    this.saveSyncRecord(dbName);
+  }
+
   async fetchFromServer() {
+    if (this.isStandalone()) return this.syncAll();
     this.setSyncStatus('connecting', 'Connecting to Server...');
     return this.syncDatabase(this.currentDb);
   }
@@ -462,6 +534,7 @@ class KanbanStore {
    * Only one sync runs per database; a call made during one makes it run again.
    */
   syncDatabase(dbName = this.currentDb) {
+    if (this.isStandalone()) return Promise.resolve(false);
     const cleanDb = this.cleanDbName(dbName);
     const running = this.syncInFlight[cleanDb];
     if (running) {
@@ -523,7 +596,7 @@ class KanbanStore {
       this.serverAvailable = false;
       if (this.isCurrentDb(dbName)) {
         if (err.isServerError) this.setSyncStatus('error', 'Server Sync Error ⚠️');
-        else this.setSyncStatus('local', 'Offline, saved on this device 🟡');
+        else this.showOfflineStatus();
       }
       return false;
     }
@@ -541,28 +614,20 @@ class KanbanStore {
     const options = payload
       ? { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
       : { headers: { 'Accept': 'application/json' }, cache: 'no-cache' };
-    // Guarantee the request never hangs if the server is unreachable
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), payload ? SAVE_TIMEOUT_MS : FETCH_TIMEOUT_MS) : null;
-    if (controller) options.signal = controller.signal;
-    try {
-      const res = await fetch(endpoint, options);
-      const conflict = Boolean(payload) && res.status === 409;
-      if (!res.ok && !conflict) {
-        const error = new Error(`Server returned HTTP ${res.status}`);
-        error.isServerError = true;
-        throw error;
-      }
-      const data = await res.json();
-      const board = conflict ? data.board : data;
-      if (!payload || conflict) {
-        const sameDb = board && this.cleanDbName(board.database).replace(/^board$/, 'default') === dbName.replace(/^board$/, 'default');
-        if (!board || !Array.isArray(board.tasks) || !sameDb) throw new Error('Invalid board received from server');
-      }
-      return { conflict, data };
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
+    const res = await this.apiFetch(endpoint, options, payload ? SAVE_TIMEOUT_MS : FETCH_TIMEOUT_MS);
+    const conflict = Boolean(payload) && res.status === 409;
+    if (!res.ok && !conflict) {
+      const error = new Error(`Server returned HTTP ${res.status}`);
+      error.isServerError = true;
+      throw error;
     }
+    const data = await res.json();
+    const board = conflict ? data.board : data;
+    if (!payload || conflict) {
+      const sameDb = board && this.cleanDbName(board.database).replace(/^board$/, 'default') === dbName.replace(/^board$/, 'default');
+      if (!board || !Array.isArray(board.tasks) || !sameDb) throw new Error('Invalid board received from server');
+    }
+    return { conflict, data };
   }
 
   /** Bring a newer server board into this device's copy, merging any unsent edits. */
@@ -576,12 +641,13 @@ class KanbanStore {
     const remoteBoard = this.normalizeBoard(remote);
     const base = JSON.parse(JSON.stringify(remoteBoard));
     const next = record.dirty
-      ? KanbanSync.mergeBoards(record.base && this.normalizeBoard(record.base), this.normalizeBoard(this.readBoard(dbName)), remoteBoard)
+      ? KanbanSync.mergeBoards(record.base && this.normalizeBoard(record.base), this.normalizeBoard(this.readBoard(dbName)), remoteBoard, Boolean(record.preferRemote))
       : remoteBoard;
 
     // Store the board first: if the app closes in between, merging again is harmless
     this.writeBoard(dbName, next, remote.updatedAt || new Date().toISOString());
     record.base = base;
+    record.preferRemote = false;
     record.revision = remote.revision || null;
     record.updatedAt = remote.updatedAt || null;
     this.saveSyncRecord(dbName);
@@ -595,7 +661,7 @@ class KanbanStore {
 
     if (this.serverAvailable === false) {
       // The periodic sync sends this once the server is back
-      this.setSyncStatus('local', 'Offline, saved on this device 🟡');
+      this.showOfflineStatus();
     } else if (immediate) {
       if (this.saveTimeout !== null) {
         clearTimeout(this.saveTimeout);
@@ -614,6 +680,10 @@ class KanbanStore {
     this.syncListeners.forEach(fn => fn(this.syncStatus, this.syncMessage));
   }
 
+  showOfflineStatus() {
+    this.setSyncStatus('local');
+  }
+
   onSyncChange(fn) {
     this.syncListeners.push(fn);
     fn(this.syncStatus, this.syncMessage || this.getSyncMessage());
@@ -624,7 +694,7 @@ class KanbanStore {
       case 'synced': return 'Server Datastore Synced 🟢';
       case 'saving': return 'Saving to Server... 🔄';
       case 'connecting': return 'Connecting to Server...';
-      case 'local': return 'Offline, saved on this device 🟡';
+      case 'local': return this.isStandalone() ? 'On this phone only 📱' : 'Offline, saved on this device 🟡';
       case 'error': return 'Server Sync Error ⚠️';
       default: return '';
     }
@@ -1063,7 +1133,7 @@ class KanbanStore {
       await this.fetchFromServer();
       this.notify();
     } else {
-      this.setSyncStatus('local', 'Offline, saved on this device 🟡');
+      this.showOfflineStatus();
     }
   }
 
@@ -1116,7 +1186,7 @@ class KanbanStore {
     if (this.serverAvailable !== false && typeof fetch !== 'undefined') {
       try {
         const endpoint = this.getApiEndpoint('/api/databases', false);
-        const res = await fetch(endpoint, {
+        const res = await this.apiFetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: cleanName, copyFrom: copyFrom || 'none' })
@@ -1184,7 +1254,7 @@ class KanbanStore {
   async listDatabases() {
     try {
       const endpoint = this.getApiEndpoint('/api/databases', false);
-      const res = await fetch(endpoint, { cache: 'no-cache' });
+      const res = await this.apiFetch(endpoint, { cache: 'no-cache' });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.databases)) {
@@ -1225,7 +1295,7 @@ class KanbanStore {
     // 3. Send DELETE request to server
     try {
       const endpoint = `${this.getApiEndpoint('/api/databases', false)}?name=${encodeURIComponent(cleanName)}`;
-      const res = await fetch(endpoint, { method: 'DELETE' });
+      const res = await this.apiFetch(endpoint, { method: 'DELETE' });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.databases)) {
@@ -1929,6 +1999,20 @@ function renderMarkdown(md) {
     }
   }
   return parts.join('');
+}
+
+/** Offer a text file to the user: a download in browsers, the share sheet in the Android app. */
+function saveTextFile(name, text, mimeType) {
+  if (window.KanbanPlatform) {
+    window.KanbanPlatform.shareFile(name, text);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: `${mimeType};charset=utf-8` }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 KanbanStore.renderMarkdown = renderMarkdown;

@@ -84,6 +84,10 @@ class KanbanApp {
     });
 
     pill.addEventListener('click', () => {
+      if (window.KanbanPlatform) {
+        window.KanbanPlatform.openSettings();
+        return;
+      }
       if (text) text.textContent = 'Syncing... 🔄';
       this.store.fetchFromServer();
     });
@@ -1323,14 +1327,8 @@ class KanbanApp {
     if (btnExport) {
       btnExport.addEventListener('click', () => {
         const json = this.store.exportJson();
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
         const dbName = this.store.currentDb || 'default';
-        a.download = `${dbName}-tasks-${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
+        saveTextFile(`${dbName}-tasks-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');
       });
     }
 
@@ -1600,10 +1598,13 @@ class KanbanApp {
   }
 
   generateGoogleCalendarUrl(task) {
-    const origin = (typeof window !== 'undefined' && window.location && window.location.origin)
+    let origin = (typeof window !== 'undefined' && window.location && window.location.origin)
       ? `${window.location.origin}${window.location.pathname}`
       : 'http://localhost:8080/';
-    const taskLink = `${origin}#task-${task.id}`;
+    if (window.KanbanPlatform) {
+      // The Android app has no address of its own, so link to the server if there is one
+      origin = window.KanbanPlatform.serverUrl ? `${window.KanbanPlatform.serverUrl}/` : null;
+    }
 
     const title = encodeURIComponent(task.title || 'Kanban Task');
     let descriptionText = '';
@@ -1622,7 +1623,7 @@ class KanbanApp {
     if (task.repeat && task.repeat.type && task.repeat.type !== 'none') {
       descriptionText += `Repeat: ${task.repeat.type}\n`;
     }
-    descriptionText += `\n🔗 Link back to task:\n${taskLink}`;
+    if (origin) descriptionText += `\n🔗 Link back to task:\n${origin}#task-${task.id}`;
     const details = encodeURIComponent(descriptionText);
 
     let dates = '';
