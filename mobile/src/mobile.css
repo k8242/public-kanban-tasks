@@ -58,6 +58,10 @@ body {
   margin-bottom: 6px;
 }
 
+#storage-sync-now {
+  margin-top: 12px;
+}
+
 #storage-message {
   min-height: 1.4em;
   margin-top: 10px;

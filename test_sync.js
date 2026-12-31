@@ -20,6 +20,7 @@ class Device {
     this.platform = platform;
     this.online = true;
     this.loseNextSaveReply = false;
+    this.retryWaits = [];
     this.storage = storage;
     if (db !== 'default') this.storage.kanban_active_db = db;
   }
@@ -39,7 +40,12 @@ class Device {
       location: { protocol: 'http:' },
       addEventListener() {},
       setInterval() {}, // Tests call sync() instead of waiting for the timer
-      setTimeout, clearTimeout, AbortController,
+      // The app's long retry waits run 1000 times faster and are recorded
+      setTimeout: (fn, ms) => {
+        if (self.platform && ms >= 15000) self.retryWaits.push(ms / 1000);
+        return setTimeout(fn, self.platform && ms >= 15000 ? ms / 1000 : ms);
+      },
+      clearTimeout, AbortController,
       async fetch(url, options = {}) {
         if (!self.online) throw new Error('offline');
         const res = await fetch(baseUrl + url, options);
@@ -76,7 +82,13 @@ class Device {
 function phone(storage = {}) {
   const platform = {
     serverUrl: '',
+    requests: 0,
+    active: true,
+    wake: () => {},
+    isActive: () => platform.active,
+    onWake: callback => { platform.wake = callback; },
     request: (url, options) => {
+      platform.requests += 1;
       if (!device.online) throw new Error('offline');
       return fetch(url, options);
     }
@@ -416,6 +428,71 @@ const tests = {
     await app.disconnect();
     await app.connect(baseUrl, 'server-2');
     assert.strictEqual((await serverBoard()).tasks.length, before);
+  },
+
+  async 'the app sends nothing while idle, and syncs after an edit and on return'(db) {
+    const app = await phone().open();
+    await app.connect();
+    app.platform.requests = 0;
+    await pause(500);
+    assert.strictEqual(app.platform.requests, 0);
+
+    app.store.addTask({ id: `${db}_e`, title: 'e' });
+    await pause(500);
+    assert.ok((await serverBoard()).tasks.some(t => t.id === `${db}_e`));
+    assert.strictEqual(app.platform.requests, 1);
+
+    const server = await new Device().open();
+    server.store.updateTask(`${db}_e`, { title: 'edited elsewhere' });
+    await server.sync();
+    app.platform.wake();
+    app.platform.wake();
+    await pause(500);
+    assert.strictEqual(app.task(`${db}_e`).title, 'edited elsewhere');
+    assert.strictEqual(app.platform.requests, 2);
+  },
+
+  async 'the app does not retry when offline with nothing to send'() {
+    const app = await phone().open();
+    await app.connect();
+    app.online = false;
+    await app.sync();
+    app.platform.requests = 0;
+    await pause(500);
+    assert.strictEqual(app.platform.requests, 0);
+  },
+
+  async 'the app retries unsent edits less and less often until they are sent'(db) {
+    const app = await phone().open();
+    await app.connect();
+    app.online = false;
+    app.store.addTask({ id: `${db}_r`, title: 'r' });
+    await pause(1100);
+    assert.deepStrictEqual(app.retryWaits.slice(0, 6), [15, 30, 60, 120, 300, 300]);
+    app.online = true;
+    await pause(500);
+    assert.ok((await serverBoard()).tasks.some(t => t.id === `${db}_r`));
+    app.platform.requests = 0;
+    await pause(500);
+    assert.strictEqual(app.platform.requests, 0);
+  },
+
+  async 'the app does not retry in the background'(db) {
+    const app = await phone().open();
+    await app.connect();
+    app.online = false;
+    app.store.addTask({ id: `${db}_g`, title: 'g' });
+    await pause(320);
+    app.platform.active = false;
+    await pause(100);
+    app.platform.requests = 0;
+    app.online = true;
+    await pause(400);
+    assert.strictEqual(app.platform.requests, 0);
+    app.platform.active = true;
+    app.platform.wake();
+    await pause(500);
+    assert.ok((await serverBoard()).tasks.some(t => t.id === `${db}_g`));
   },
 
   async 'the server ID stays the same'() {

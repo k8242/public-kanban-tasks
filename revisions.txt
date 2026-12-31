@@ -48,6 +48,8 @@ Summary:
   - `js/models.js` reaches the server through `window.KanbanPlatform` in the app.
   - `/api/health` returns a `serverId`, kept in `data/server_id`, so the app recognizes
     the same server at another address.
+  - The app does not poll. It syncs when opened, after edits, on reconnecting and on
+    request, and retries only while there are unsent edits. Browsers still poll.
 
 --------------------------------------------------------------------------------
 17. [Batch 6.1] fix: keep offline edits and merge changes from multiple devices

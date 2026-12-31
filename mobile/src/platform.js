@@ -12,6 +12,8 @@
   const MODE_KEY = 'kanban_app_mode'; // 'phone' | 'server', unset until the first choice
   const URL_KEY = 'kanban_server_url';
 
+  let active = true;
+
   const platform = {
     mode: localStorage.getItem(MODE_KEY),
     lastServerUrl: localStorage.getItem(URL_KEY) || '',
@@ -31,6 +33,22 @@
       this.lastServerUrl = url;
       localStorage.setItem(URL_KEY, url);
       localStorage.setItem(MODE_KEY, 'server');
+    },
+
+    /** False while the app is in the background. */
+    isActive: () => active,
+
+    /** Call `callback` when it is worth syncing again although nothing was edited. */
+    onWake(callback) {
+      App.addListener('appStateChange', ({ isActive }) => {
+        active = isActive;
+        if (isActive) callback();
+      });
+      window.addEventListener('online', callback);
+      // Turning on a VPN from the quick settings causes no other event than this one
+      window.addEventListener('focus', () => {
+        if (window.kanbanStore.serverAvailable === false) callback();
+      });
     },
 
     /** Send a request outside the web page and return the parts of a `Response` the store uses. */

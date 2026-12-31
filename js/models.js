@@ -9,6 +9,8 @@ const API_BASE = '/api/board';
 const DATABASES_API_BASE = '/api/databases';
 const SYNC_INTERVAL_MS = 12000;
 const SAVE_DELAY_MS = 300;
+// In the Android app: waits between tries to send edits while the server can't be reached
+const RETRY_DELAYS_MS = [15000, 30000, 60000, 120000, 300000];
 const FETCH_TIMEOUT_MS = 15000;
 const SAVE_TIMEOUT_MS = 30000;
 const MAX_SYNC_ATTEMPTS = 6;
@@ -175,6 +177,8 @@ class KanbanStore {
     this.lastUpdatedAt = null;
     this.saveTimeout = null;
     this.syncRecords = {};  // Per database: what the server last had, and whether we have unsent edits
+    this.retryTimeout = null;
+    this.failedTries = 0;
     this.syncInFlight = {}; // Per database: the sync that is running now
 
     // Load fast from localStorage first
@@ -412,6 +416,8 @@ class KanbanStore {
       record.dirty = true;
       this.saveSyncRecord(dbName);
     }
+    // The server may be back by now, and the app has no timer that would notice
+    if (this.serverAvailable === false) this.requestSync();
   }
 
   isCurrentDb(dbName) {
@@ -437,6 +443,13 @@ class KanbanStore {
     await this.syncAll();
     this.notify();
 
+    if (this.platform) {
+      // The app has no timer while idle. It syncs when it is opened or reconnects, after
+      // an edit, and on request, and it retries only while there are unsent edits.
+      this.platform.onWake(() => this.requestSync());
+      return;
+    }
+
     if (typeof window !== 'undefined' && window.addEventListener) {
       // Pick up changes from other devices, and retry unsent edits after losing the server
       const sync = () => this.syncAll();
@@ -449,6 +462,33 @@ class KanbanStore {
       window.addEventListener('focus', sync);
       window.addEventListener('online', sync);
     }
+  }
+
+  /** In the app, sync shortly. Calls close together result in one sync. */
+  requestSync() {
+    if (!this.platform || this.isStandalone()) return;
+    this.failedTries = 0;
+    this.setRetryTimer(SAVE_DELAY_MS);
+  }
+
+  /** In the app, try again later if there are unsent edits, waiting longer each time. */
+  scheduleRetry() {
+    if (!this.platform || !this.platform.isActive() || !this.hasUnsentEdits()) return;
+    this.setRetryTimer(RETRY_DELAYS_MS[Math.min(this.failedTries, RETRY_DELAYS_MS.length - 1)]);
+    this.failedTries += 1;
+  }
+
+  setRetryTimer(delay) {
+    if (this.retryTimeout !== null) clearTimeout(this.retryTimeout);
+    this.retryTimeout = setTimeout(() => {
+      this.retryTimeout = null;
+      // In the background, wait for the app to be opened again
+      if (this.platform.isActive()) this.syncAll();
+    }, delay);
+  }
+
+  hasUnsentEdits() {
+    return [...new Set([this.currentDb, ...this.databases])].some(db => this.getSyncRecord(db).dirty);
   }
 
   /** Sync the open database, plus any other database with unsent edits. */
@@ -477,6 +517,10 @@ class KanbanStore {
       this.saveTimeout = null;
     }
     this.saveToLocalStorage();
+    if (this.retryTimeout !== null) {
+      clearTimeout(this.retryTimeout);
+      this.retryTimeout = null;
+    }
     if (this.isStandalone()) {
       this.serverAvailable = false;
       this.showOfflineStatus();
@@ -598,6 +642,7 @@ class KanbanStore {
         if (err.isServerError) this.setSyncStatus('error', 'Server Sync Error ⚠️');
         else this.showOfflineStatus();
       }
+      this.scheduleRetry();
       return false;
     }
   }
@@ -660,7 +705,7 @@ class KanbanStore {
     this.notify();
 
     if (this.serverAvailable === false) {
-      // The periodic sync sends this once the server is back
+      // The periodic sync, or a retry in the app, sends this once the server is back
       this.showOfflineStatus();
     } else if (immediate) {
       if (this.saveTimeout !== null) {
@@ -1134,6 +1179,7 @@ class KanbanStore {
       this.notify();
     } else {
       this.showOfflineStatus();
+      this.requestSync();
     }
   }
 

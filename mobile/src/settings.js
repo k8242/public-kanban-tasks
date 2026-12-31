@@ -34,6 +34,7 @@
             <input type="text" id="storage-server-url" class="form-input" inputmode="url" autocapitalize="none"
               autocomplete="off" autocorrect="off" spellcheck="false" placeholder="192.168.1.20:8080">
           </div>
+          <button type="button" class="btn btn-secondary" id="storage-sync-now">Sync now</button>
           <p id="storage-message" role="status"></p>
         </div>
         <div class="modal-footer">
@@ -100,8 +101,10 @@
     }
     platform.useServer(url);
     // Servers from before serverId was added are recognized by their address
-    if (await store.changeServer(health.serverId || url)) close();
-    else showMessage('Connected, but the first sync did not finish. The app will keep trying.', true);
+    const synced = await store.changeServer(health.serverId || url);
+    find('storage-sync-now').hidden = false;
+    if (synced) close();
+    else showMessage('Connected, but the first sync did not finish. Tap "Sync now" to try again.', true);
   }
 
   function open() {
@@ -109,6 +112,7 @@
     dialog.querySelectorAll('input[type="radio"]').forEach(radio => { radio.checked = radio === input; });
     urlInput.value = platform.lastServerUrl.replace(/^http:\/\//, '');
     find('storage-cancel').hidden = !platform.mode;
+    find('storage-sync-now').hidden = !platform.serverUrl;
     showMessage(platform.mode ? store.syncMessage || '' : '');
     updateForm();
     dialog.classList.add('open');
@@ -134,6 +138,13 @@
     if (event.target.type !== 'radio') return;
     showMessage('');
     updateForm();
+  });
+  find('storage-sync-now').addEventListener('click', async event => {
+    event.target.disabled = true;
+    showMessage('Syncing...');
+    const synced = await store.fetchFromServer();
+    event.target.disabled = false;
+    showMessage(store.syncMessage, !synced);
   });
   find('storage-cancel').addEventListener('click', close);
   find('storage-form').addEventListener('submit', async event => {
