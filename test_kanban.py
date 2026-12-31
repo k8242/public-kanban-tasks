@@ -10,6 +10,7 @@ model logic, and strict Git branch isolation (`private_data` vs `main`).
 from io import BytesIO
 import json
 import os
+import shutil
 import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,6 +31,7 @@ REQUIRED_FILES: List[str] = [
     "css/table.css",
     "css/text-view.css",
     "css/list-view.css",
+    "js/sync-merge.js",
     "js/models.js",
     "js/zoom-canvas.js",
     "js/board-view.js",
@@ -381,6 +383,7 @@ def test_feature_requirements(
           getElementById: function(){{ return makeEl(); }},
           querySelectorAll: function(){{ return []; }}
         }};
+        load('{os.path.join(APP_DIR, "js/sync-merge.js")}');
         load('{os.path.join(APP_DIR, "js/models.js")}');
         load('{os.path.join(APP_DIR, "js/zoom-canvas.js")}');
         load('{os.path.join(APP_DIR, "js/board-view.js")}');
@@ -402,6 +405,18 @@ def test_feature_requirements(
         res = subprocess.run([jsc_bin, "-e", jsc_script], capture_output=True, text=True)
         assert res.returncode == 0, f"JavaScript syntax validation failed: {res.stderr}"
         print("  ✓ All JavaScript files verified valid syntax and smart task parser tested via JavaScriptCore")
+
+
+def test_multi_device_sync() -> None:
+    """Run `test_sync.js`: offline edits and merges between devices against a temporary server."""
+    print("\n== Testing Offline Edits & Multi-Device Sync ==")
+    node_bin = shutil.which("node")
+    if not node_bin:
+        print("  - SKIPPED: Node.js is not installed (needed only for this test, not to run the app)")
+        return
+    res = subprocess.run([node_bin, os.path.join(APP_DIR, "test_sync.js")], capture_output=True, text=True)
+    print(res.stdout.rstrip())
+    assert res.returncode == 0, f"Sync tests failed:\n{res.stderr}"
 
 
 def test_git_branch_and_manifest_integrity() -> None:
@@ -437,6 +452,7 @@ def main() -> None:
     board_data, sample_data = test_datastore_and_python_api()
     test_zoom_scaling()
     test_feature_requirements(html_content, board_data, sample_data)
+    test_multi_device_sync()
     test_git_branch_and_manifest_integrity()
     print("\n>> ALL INTEGRITY & PYTHON SERVER DATASTORE TESTS PASSED! <<")
 

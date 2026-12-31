@@ -9,6 +9,7 @@ to the `private_data` branch.
 
 import copy
 from datetime import datetime, timezone
+import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -397,6 +398,29 @@ def read_board_data(db_name: str = "default") -> Dict[str, Any]:
         return seed
 
 
+def board_revision(data: Dict[str, Any]) -> str:
+    """
+    Fingerprint the synced content of a board so clients can tell whether it changed.
+
+    Computed from content rather than stored, so existing files, hand edits, and
+    restores from `private_data` all get a correct revision.
+    """
+    content = {
+        "columns": data.get("columns") or [],
+        "tasks": data.get("tasks") or [],
+        "tags": data.get("tags") or {},
+        "favoriteTags": data.get("favoriteTags") or {},
+        "trash": data.get("trash") or [],
+    }
+    encoded = json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def with_revision(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a shallow copy of `data` for a response, including its `revision`."""
+    return {**data, "revision": board_revision(data)}
+
+
 def write_board_data(
     data: Dict[str, Any],
     commit_msg: Optional[str] = None,
@@ -495,7 +519,7 @@ class KanbanRequestHandler(SimpleHTTPRequestHandler):
         path, query = self.parse_url()
         if path == "/api/board":
             db_name = query.get("db") or "default"
-            self.send_json(200, read_board_data(db_name))
+            self.send_json(200, with_revision(read_board_data(db_name)))
             return
         if path == "/api/databases":
             dbs = list_databases()
@@ -573,7 +597,14 @@ class KanbanRequestHandler(SimpleHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def handle_save_board(self, query: Dict[str, str]) -> None:
-        """Validate and persist an updated board payload for the target database."""
+        """
+        Validate and persist an updated board payload for the target database.
+
+        When the payload has a `baseRevision` that no longer matches the stored board,
+        another device saved first: nothing is written and the reply is 409 with the
+        current board, so the client can merge and retry. Without `baseRevision` the
+        payload overwrites the board.
+        """
         try:
             body_text = self.read_body_text()
             payload = json.loads(body_text)
@@ -597,10 +628,15 @@ class KanbanRequestHandler(SimpleHTTPRequestHandler):
                             current = json.load(f)
                     except Exception:
                         current = {}
+                base_revision = payload.get("baseRevision")
+                if base_revision and current and base_revision != board_revision(current):
+                    current["database"] = clean_db
+                    self.send_json(409, {"conflict": True, "board": with_revision(current)})
+                    return
                 columns = payload.get("columns") or current.get("columns") or DEFAULT_SEED["columns"]
                 tags = payload["tags"] if "tags" in payload else (current.get("tags") or {})
                 fav_tags = payload["favoriteTags"] if "favoriteTags" in payload else (current.get("favoriteTags") or {})
-                trash = payload.get("trash") or current.get("trash") or []
+                trash = payload["trash"] if "trash" in payload else (current.get("trash") or [])
                 data = {
                     "version": 1,
                     "database": clean_db,
@@ -620,6 +656,7 @@ class KanbanRequestHandler(SimpleHTTPRequestHandler):
                     "database": clean_db,
                     "count": len(updated["tasks"]),
                     "updatedAt": updated["updatedAt"],
+                    "revision": board_revision(updated),
                 },
             )
         except Exception as e:
