@@ -87,12 +87,14 @@
     },
 
     openSettings() {}, // Set by settings.js
-    updateReminders() {} // Set by reminders.js
+    updateReminders() {}, // Set by reminders.js
+    closeMenu: () => false // Set by header.js
   };
   window.KanbanPlatform = platform;
 
   // The back button closes an open dialog or panel first, then leaves the app
   App.addListener('backButton', () => {
+    if (platform.closeMenu()) return;
     const open = document.querySelector('.modal-overlay.open, .tag-menu-popup');
     if (open) {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));

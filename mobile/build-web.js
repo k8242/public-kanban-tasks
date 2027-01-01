@@ -28,6 +28,6 @@ html = insertBefore(html, '</head>', '  <link rel="stylesheet" href="mobile/mobi
 // platform.js must run before the store in models.js is created
 html = insertBefore(html, '  <script src="js/sync-merge.js"></script>',
   '  <script src="mobile/capacitor.js"></script>\n  <script src="mobile/platform.js"></script>');
-html = insertBefore(html, '</body>', '  <script src="mobile/summary.js"></script>\n  <script src="mobile/reminders.js"></script>\n  <script src="mobile/settings.js"></script>');
+html = insertBefore(html, '</body>', '  <script src="mobile/summary.js"></script>\n  <script src="mobile/reminders.js"></script>\n  <script src="mobile/settings.js"></script>\n  <script src="mobile/header.js"></script>');
 fs.writeFileSync(path.join(OUT, 'index.html'), html);
 console.log(`Web app copied to ${path.relative(process.cwd(), OUT) || OUT}`);
