@@ -4,6 +4,7 @@ KANBAN PYTHON EDITION — REVISION HISTORY
 
 TABLE OF CONTENTS (Most Recent First)
 --------------------------------------------------------------------------------
+21. [Batch 6.5] fix: fit the Android app's top bar on a phone screen
 20. [Batch 6.4] feat: add a morning summary notification to the Android app
 19. [Batch 6.3] feat: sync only while the app or browser window is in use
 18. [Batch 6.2] feat: add Android app with a phone-only mode
@@ -29,6 +30,23 @@ TABLE OF CONTENTS (Most Recent First)
 ================================================================================
 DETAILED REVISION LOG (Most Recent First)
 ================================================================================
+
+--------------------------------------------------------------------------------
+21. [Batch 6.5] fix: fit the Android app's top bar on a phone screen
+--------------------------------------------------------------------------------
+Date:   2027-01-01
+Agent:  Claude Code
+Model:  Claude Opus 5.6
+Branch: claude/project-thread-ug9zea
+Files:
+  - mobile/src/header.js (new), mobile/src/mobile.css, mobile/src/platform.js
+  - mobile/build-web.js, mobile/android/app/build.gradle
+  - mobile/README.md, revisions.txt
+
+Summary:
+  The top bar ran off the side of the screen. It now shows the side panel, database,
+  sync status, new task and menu buttons, and the other buttons are in the menu. The
+  sync status is a colored dot. The Android app is version 1.4.
 
 --------------------------------------------------------------------------------
 20. [Batch 6.4] feat: add a morning summary notification to the Android app
