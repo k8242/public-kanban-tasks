@@ -4,6 +4,7 @@ KANBAN PYTHON EDITION — REVISION HISTORY
 
 TABLE OF CONTENTS (Most Recent First)
 --------------------------------------------------------------------------------
+20. [Batch 6.4] feat: add a morning summary notification to the Android app
 19. [Batch 6.3] feat: sync only while the app or browser window is in use
 18. [Batch 6.2] feat: add Android app with a phone-only mode
 17. [Batch 6.1] fix: keep offline edits and merge changes from multiple devices
@@ -28,6 +29,26 @@ TABLE OF CONTENTS (Most Recent First)
 ================================================================================
 DETAILED REVISION LOG (Most Recent First)
 ================================================================================
+
+--------------------------------------------------------------------------------
+20. [Batch 6.4] feat: add a morning summary notification to the Android app
+--------------------------------------------------------------------------------
+Date:   2026-12-31
+Agent:  Claude Code
+Model:  Claude Opus 5.6
+Branch: claude/project-thread-ug9zea
+Files:
+  - mobile/src/summary.js, mobile/src/reminders.js, mobile/test-summary.js (new)
+  - mobile/src/ (platform.js, settings.js, mobile.css), mobile/build-web.js
+  - mobile/android/, mobile/capacitor.config.json, mobile/package.json
+  - README.md, mobile/README.md, revisions.txt
+
+Summary:
+  The Android app (version 1.3) shows a notification at 9:00 with the tasks that are due
+  that day and the overdue ones. The time can be changed or the summary turned off.
+  - Notifications are planned 30 days ahead from the tasks on the phone and updated when
+    tasks change, so they need neither the server nor the app running.
+  - Days with nothing due have no notification.
 
 --------------------------------------------------------------------------------
 19. [Batch 6.3] feat: sync only while the app or browser window is in use

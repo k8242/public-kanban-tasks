@@ -15,7 +15,7 @@
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'storage-heading');
   dialog.innerHTML = `
-    <div class="modal-dialog storage-dialog">
+    <div class="modal-dialog app-dialog">
       <div class="modal-header">
         <h2 id="storage-heading">Where to keep your tasks</h2>
       </div>
@@ -35,7 +35,7 @@
               autocomplete="off" autocorrect="off" spellcheck="false" placeholder="192.168.1.20:8080">
           </div>
           <button type="button" class="btn btn-secondary" id="storage-sync-now">Sync now</button>
-          <p id="storage-message" role="status"></p>
+          <p id="storage-message" class="app-dialog-message" role="status"></p>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="storage-cancel">Close</button>
@@ -121,6 +121,7 @@
   function close() {
     dialog.classList.remove('open');
     updateServerLinks();
+    platform.updateReminders();
     if (window.kanbanApp) window.kanbanApp.updateDatabaseSelector();
   }
 

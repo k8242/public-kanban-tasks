@@ -40,4 +40,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Shows the morning summary on time. Without it, Android can delay it by an hour or more. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 </manifest>
